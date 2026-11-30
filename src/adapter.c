@@ -1,0 +1,176 @@
+// Rise Aim · 阶段 1 —— 只读探针（adapter.c）
+//
+// 结论先说：不需要 hook，也不需要读任何会清零的输入缓冲。
+// 移植版把需要的观测点都按名导出了（mhgurecomp.exe 的导出表里）：
+//   int  input_view_weapon(void)   → 本地猎人手里的武器类，重弩 = 4
+//   bool mousecam_active(void)     → 狩猎相机此刻是否接管鼠标
+//   void mousecam_status(void)     → 让移植版自己把相机角度打进它的 log
+// 这三条全是只读调用。定时轮询即可拿到「重弩 + 瞄准中 + 相机角度」的证据，
+// 一个字节的内存都不写，游戏行为零变化。
+//
+// 构建：clang -shared -O2 -o riseaim.dll riseaim.c adapter.c
+#include "engine_module_api.h"
+#include <windows.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef int  (*fn_weapon)(void);
+typedef bool (*fn_active)(void);
+typedef void (*fn_status)(void);
+
+extern bool riseaim_probe_snapshot(uint64_t *out_frame, uint16_t *out_aim, uint16_t *out_body,
+                                   uint16_t *out_cam_now, uint16_t *out_cam_target, bool *out_has_cam);
+
+static const MhguHost *g_host;
+static char g_dir[512];
+static char g_ini[600];
+static fn_weapon p_weapon;
+static fn_active p_active;
+static fn_status p_status;
+static fn_status p_ivstatus;   // input_view_status：让端口打出当前动作层状态（含收枪/出枪）
+static HANDLE g_thread;
+static volatile LONG g_stop;
+static int g_interval_ms = 250;
+static int g_enabled = 1;
+static int g_probe = 1;
+static unsigned long g_lines;
+static unsigned long g_errors;
+
+static void logf(const char *fmt, ...) {
+    if (!g_host || !g_host->log) return;
+    char buf[400];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    g_host->log("[riseaim] %s", buf);
+}
+
+static int ini_int(const char *key, int def) {
+    if (!g_ini[0]) return def;
+    return (int)GetPrivateProfileIntA("RiseAim", key, def, g_ini);
+}
+
+static int env_bool(const char *name, int def) {
+    char value[16];
+    DWORD length = GetEnvironmentVariableA(name, value, sizeof value);
+    if (!length || length >= sizeof value) return def;
+    return atoi(value) != 0;
+}
+
+static DWORD WINAPI poller(LPVOID unused) {
+    (void)unused;
+    while (!g_stop) {
+        int w = p_weapon ? p_weapon() : -2;
+        bool a = p_active ? p_active() : false;
+        g_lines++;
+        if (p_ivstatus && (g_lines % 16) == 0) p_ivstatus();   // 每 ~4 秒让端口报一次动作层状态
+        if (w == 4) {
+            uint64_t p_frame = 0;
+            uint16_t p_aim = 0, p_body = 0, p_cnow = 0, p_ctgt = 0;
+            bool has_cam = false;
+            if (riseaim_probe_snapshot(&p_frame, &p_aim, &p_body, &p_cnow, &p_ctgt, &has_cam)) {
+                if (has_cam) {
+                    logf("[riseaim/probe] weapon=%d(HBG) active=%d lines=%lu frame=%llu aim=%u body=%u cam_now=%u cam_target=%u\n",
+                         w, (int)a, g_lines, (unsigned long long)p_frame, p_aim, p_body, p_cnow, p_ctgt);
+                } else {
+                    logf("[riseaim/probe] weapon=%d(HBG) active=%d lines=%lu frame=%llu aim=%u body=%u\n",
+                         w, (int)a, g_lines, (unsigned long long)p_frame, p_aim, p_body);
+                }
+            } else {
+                logf("[riseaim/probe] weapon=%d(HBG) active=%d lines=%lu\n", w, (int)a, g_lines);
+            }
+            if (p_status) p_status();          // 移植版把相机角度写进它的 log
+        } else if ((g_lines % 20) == 0) {
+            logf("[riseaim/probe] weapon=%d active=%d（非重弩，静默轮询）", w, (int)a);
+        }
+        Sleep((DWORD)g_interval_ms);
+    }
+    return 0;
+}
+
+static HMODULE host_module(void) {
+    // 模块跑在 mhgurecomp.exe 进程里；主模块句柄用 NULL 拿
+    return GetModuleHandleA(NULL);
+}
+
+static void *sym(HMODULE m, const char *name) {
+    void *p = (void *)GetProcAddress(m, name);
+    if (!p) logf("符号缺失：%s（该版本可能改了导出，探针不启用）", name);
+    return p;
+}
+
+// 由 riseaim.c 在 entry 里调用
+bool adapter_start(const MhguHost *host, const char *module_dir) {
+    g_host = host;
+    if (module_dir) {
+        strncpy(g_dir, module_dir, sizeof g_dir - 1);
+        snprintf(g_ini, sizeof g_ini, "%s\\rise_aim.ini", g_dir);
+    }
+    g_enabled = ini_int("Enabled", 1);
+    g_probe = env_bool("MHGU_RISEAIM_PROBE_ONLY", ini_int("ProbeOnly", 1));
+    int iv = ini_int("ProbeIntervalMs", 250);
+    g_interval_ms = iv < 50 ? 50 : (iv > 5000 ? 5000 : iv);
+
+    if (!g_enabled) {
+        logf("Enabled=0，模块不启用");
+        return false;
+    }
+    if (host->port_version && strcmp(host->port_version, "0.20.3") != 0) {
+        logf("版本不符（%s，本探针只为 0.20.3 写），拒绝启用", host->port_version);
+        return false;
+    }
+
+    HMODULE m = host_module();
+    p_weapon = (fn_weapon)sym(m, "input_view_weapon");
+    p_active = (fn_active)sym(m, "mousecam_active");
+    p_status = (fn_status)sym(m, "mousecam_status");
+    p_ivstatus = (fn_status)sym(m, "input_view_status");
+    if (!p_weapon) {
+        logf("拿不到 input_view_weapon，探针退出（fail-closed）");
+        return false;
+    }
+
+    g_stop = 0;
+    g_thread = CreateThread(NULL, 0, poller, NULL, 0, NULL);
+    if (!g_thread) {
+        logf("线程创建失败，探针退出");
+        return false;
+    }
+    logf("探针已启动：每 %d ms 轮询（ProbeOnly=%d，ini=%s）", g_interval_ms, g_probe, g_ini);
+    return true;
+}
+
+void adapter_stop(void) {
+    g_stop = 1;
+    if (g_thread) {
+        WaitForSingleObject(g_thread, 1500);
+        CloseHandle(g_thread);
+        g_thread = NULL;
+    }
+    logf("探针停止，共 %lu 行", g_lines);
+}
+
+// ---- 给 leftdraw.c 用的两个小接口 ----
+void riseaim_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char buf[300];
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    logf("%s", buf);
+}
+
+int riseaim_hunt_input_active(void) {
+    return (p_active && p_active()) ? 1 : 0;
+}
+
+int riseaim_weapon(void) {
+    return p_weapon ? p_weapon() : -1;
+}
+
+int adapter_probe_only(void) {
+    return g_probe;
+}

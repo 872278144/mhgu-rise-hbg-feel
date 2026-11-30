@@ -46,6 +46,17 @@ A keyboard/mouse feel mod for Heavy Bowgun in the **MHGURecomp 0.20.3** PC port 
 Monster Hunter Generations Ultimate, bringing *Monster Hunter Rise*-style aiming.
 Unofficial; contains no game assets. See `package/README_EN.md` for details.
 
+
+## 源码
+
+```
+src/            引擎模块 C 源码（模块入口 riseaim.c）
+docs/BUILD.md   用 MSYS2 clang 编译成 riseaim.dll 的说明
+package/        预编译产物 + 配置 + 文档（直接安装用）
+```
+
+编译方式见 `docs/BUILD.md`；目标为 MHGURecomp 0.20.3 的引擎模块接口（api=1）。
+
 ## 许可
 
 代码与文档以 MIT 发布；不包含任何 Capcom / Nintendo 资源。
