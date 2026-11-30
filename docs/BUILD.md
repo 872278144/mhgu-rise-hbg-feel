@@ -1,4 +1,4 @@
-# 构建说明
+# 崛起重弩手感mod · Rise HBG Feel — 构建说明
 
 本模块是 **MHGURecomp（PC 移植版）引擎模块**，产物是一个 `riseaim.dll`，
 放进 `<游戏目录>/engine_modules/riseaim/` 并在 `enabled.txt` 里加一行 `riseaim` 即可加载。

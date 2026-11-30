@@ -1,4 +1,4 @@
-# Rise HBG Feel Mod (v1.0.2)
+# Rise HBG Feel · 崛起重弩手感mod (v1.0.2)
 
 Gives keyboard + mouse Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3** a feel close to *Monster Hunter Rise*.
 

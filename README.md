@@ -1,6 +1,6 @@
-# MHGU Rise HBG Feel（崛起重弩手感 mod）
+# 崛起重弩手感 mod · Rise HBG Feel
 
-Monster Hunter Generations Ultimate（PC 移植版 **MHGURecomp 0.20.3**）的重弩键鼠手感增强 mod，
+（Rise HBG Feel）Monster Hunter Generations Ultimate（PC 移植版 **MHGURecomp 0.20.3**）的重弩键鼠手感增强 mod，
 把《怪物猎人：崛起》的瞄准与射击手感搬进来。
 
 > 非官方 mod，与 Capcom / Nintendo 无关；不含任何游戏本体资源，只提供引擎模块（DLL）与配置。
