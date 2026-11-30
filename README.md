@@ -1,6 +1,6 @@
 # 崛起重弩手感 mod · Rise HBG Feel
 
-（Rise HBG Feel）Monster Hunter Generations Ultimate（PC 移植版 **MHGURecomp 0.20.3**）的重弩键鼠手感增强 mod，
+Monster Hunter Generations Ultimate 的 PC 移植版 **MHGURecomp 0.20.3** 上的重弩键鼠手感增强 mod，
 把《怪物猎人：崛起》的瞄准与射击手感搬进来。
 
 > 非官方 mod，与 Capcom / Nintendo 无关；不含任何游戏本体资源，只提供引擎模块（DLL）与配置。
@@ -9,7 +9,7 @@
 
 1. 瞄准左右平移不转身（面向准星横移）
 2. 一按瞄准立刻转向视角方向
-3. 瞄准中停下不刺眼地瞬移
+3. 瞄准中停下不瞬移
 4. 瞄准中 W/A/S/D + 空格 = 前/后/左/右翻滚
 5. 蹲射（勇气重弩）中 WASD 不再转动镜头
 6. 蹲射选弹：滚轮翻动、左键确认、确认后直接开火
