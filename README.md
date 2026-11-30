@@ -40,12 +40,29 @@
 | v1.0.1 | 瞄准移动中开火准星瞬移（121–133 px → 0.01–0.06 px）|
 | v1.0.0 | 首个整合版：侧移、入瞄对齐、停下不瞬移、方向翻滚、蹲射 WASD、蹲射选弹 |
 
+## Compatibility
+
+- Built for **MHGURecomp** (the PC port of Monster Hunter Generations Ultimate) **0.20.3**, module API `api=1`.
+- **No other version is tested**: the Switch original, Yuzu / Ryujinx, other ports, or any non-0.20.3 build are
+  unsupported. The mod hooks engine-module APIs and hard-coded addresses matched to 0.20.3; a different build
+  needs re-mapping.
+- Full source (`src/`) and build notes (`docs/BUILD.md`) are included, so you can port it yourself — porting is
+  mostly re-locating the address table and re-running the regression checks.
+
 ## English
 
 A keyboard/mouse feel mod for Heavy Bowgun in the **MHGURecomp 0.20.3** PC port of
 Monster Hunter Generations Ultimate, bringing *Monster Hunter Rise*-style aiming.
 Unofficial; contains no game assets. See `package/README_EN.md` for details.
 
+
+## 适用范围
+
+- 仅适配 **MHGURecomp**（Monster Hunter Generations Ultimate 的 PC 移植版）**0.20.3**，模块接口 `api=1`。
+- **其他版本一概未测试**：Switch 原版、Yuzu / Ryujinx 等模拟器、其他移植版或非 0.20.3 的构建，均不保证可用。
+  本 mod 依赖该移植版的引擎模块接口与内存布局（地址表按 0.20.3 定位），版本变了就必须重新适配。
+- 仓库附带完整源码（`src/`）与构建说明（`docs/BUILD.md`），**需要的话可以自行移植到别的版本/别的移植版**；
+  移植工作主要是重新定位地址表并回归验证，代码结构不用重写。
 
 ## 源码
 

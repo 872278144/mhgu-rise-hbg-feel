@@ -21,6 +21,15 @@ Gives keyboard + mouse Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3** a fe
 
 ---
 
+## Compatibility
+
+- Built for **MHGURecomp** (the PC port of Monster Hunter Generations Ultimate) **0.20.3**, module API `api=1`.
+- **No other version is tested**: the Switch original, Yuzu / Ryujinx, other ports, or any non-0.20.3 build are
+  unsupported. The mod hooks engine-module APIs and hard-coded addresses matched to 0.20.3; a different build
+  needs re-mapping.
+- Full source (`src/`) and build notes (`docs/BUILD.md`) are included, so you can port it yourself — porting is
+  mostly re-locating the address table and re-running the regression checks.
+
 ## Features
 
 1. **Aim-strafe without turning** — while holding `Right Mouse`, pressing `A` / `D` slides the hunter sideways while still facing the reticle; no more turning in place.
