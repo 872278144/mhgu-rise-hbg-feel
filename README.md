@@ -36,6 +36,7 @@ Monster Hunter Generations Ultimate 的 PC 移植版 **MHGURecomp 0.20.3** 上�
 
 | 版本 | 变更 |
 |---|---|
+| v1.0.3 | 左键拔刀/空弹装填改为直接读游戏内存（不再依赖外部进程、不再有本机硬编码路径），装 zip 即全部功能可用 |
 | v1.0.2 | 进场满装填 + 切弹保留各弹种弹夹状态 |
 | v1.0.1 | 瞄准移动中开火准星瞬移（121–133 px → 0.01–0.06 px）|
 | v1.0.0 | 首个整合版：侧移、入瞄对齐、停下不瞬移、方向翻滚、蹲射 WASD、蹲射选弹 |
@@ -56,13 +57,6 @@ Monster Hunter Generations Ultimate, bringing *Monster Hunter Rise*-style aiming
 Unofficial; contains no game assets. See `package/README_EN.md` for details.
 
 
-## 已知问题（v1.0.2）
-
-- **左键拔刀 / 空弹左键装填 在别人机器上不可用**：v1.0.2 的 DLL 需要外部进程刷新一个状态文件，
-  且路径被写死成开发机目录 `D:\MHGU-Mod\...`。症状是日志刷 `[leftdraw-fast] skip reason=missing_or_malformed_state`，
-  按左键既拔不了刀也没提示。
-- 其余功能（侧移、入瞄对齐、停下不瞬移、方向翻滚、蹲射 WASD、蹲射选弹、滚轮切弹、进场满装填）不受影响。
-- 正在做 **v1.0.3**：去掉外部依赖与硬编码路径，做到“只装 zip 就能用”。修好后本节会删掉。
 
 ## 适用范围
 

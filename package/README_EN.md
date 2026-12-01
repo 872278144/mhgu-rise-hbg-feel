@@ -1,4 +1,4 @@
-# Rise HBG Feel · 崛起重弩手感mod (v1.0.2)
+# Rise HBG Feel Mod (v1.0.3)
 
 Gives keyboard + mouse Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3** a feel close to *Monster Hunter Rise*.
 
@@ -20,15 +20,6 @@ Gives keyboard + mouse Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3** a fe
 > The mod reads your HBG bindings from `mhgurecomp.ini` in the game root at load time. If you rebind keys in-game, the mod follows — no separate config needed.
 
 ---
-
-## Compatibility
-
-- Built for **MHGURecomp** (the PC port of Monster Hunter Generations Ultimate) **0.20.3**, module API `api=1`.
-- **No other version is tested**: the Switch original, Yuzu / Ryujinx, other ports, or any non-0.20.3 build are
-  unsupported. The mod hooks engine-module APIs and hard-coded addresses matched to 0.20.3; a different build
-  needs re-mapping.
-- Full source (`src/`) and build notes (`docs/BUILD.md`) are included, so you can port it yourself — porting is
-  mostly re-locating the address table and re-running the regression checks.
 
 ## Features
 
@@ -55,7 +46,7 @@ Gives keyboard + mouse Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3** a fe
    - if the file does not exist, create it with that single line; if other modules are listed, add
      `riseaim` on its own line — do not overwrite the existing entries.
 4. Launch the game. Confirm in `<game>\log.txt`:
-   - `[riseaim] v1.0.2 ...`
+   - `[riseaim] v1.0.3 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---
@@ -80,7 +71,7 @@ Close the game and delete `<game>\engine_modules\riseaim`. Nothing else is modif
 **Q: Installed but nothing happens?**
 Check that 1) `<game>\engine_modules\riseaim\` contains both `riseaim.dll` and `rise_aim.ini`;
 2) `enabled.txt` lists `riseaim` on its own line; 3) `rise_aim.ini` has `Enabled=1` and `ProbeOnly=0`;
-4) `log.txt` shows `[riseaim] v1.0.2` and `[engine modules] riseaim: loaded`.
+4) `log.txt` shows `[riseaim] v1.0.3` and `[engine modules] riseaim: loaded`.
 
 **Q: Does it conflict with Forge / romfs mods such as `GUWheelCursor`?**
 No. The mod loads through the engine module directory and does not touch Forge mod files, so it can

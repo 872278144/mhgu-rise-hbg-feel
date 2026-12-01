@@ -15,5 +15,5 @@ copy /Y "%SRC%\rise_aim.ini" "%DST%\" >nul
 findstr /x /c:"riseaim" "%ROOT%\engine_modules\enabled.txt" >nul 2>&1
 if errorlevel 1 echo riseaim>> "%ROOT%\engine_modules\enabled.txt"
 echo Installed to %DST%
-echo Start the game and check log.txt for: [riseaim] v1.0.0
+echo Start the game and check log.txt for: [riseaim] v1.0.3
 pause
