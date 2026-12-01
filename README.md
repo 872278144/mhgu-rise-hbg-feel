@@ -1,86 +1,116 @@
-# 崛起重弩手感 mod · Rise HBG Feel
+# 崛起重弩手感mod（v1.1.0）
 
-Monster Hunter Generations Ultimate 的 PC 移植版 **MHGURecomp 0.20.3** 上的重弩键鼠手感增强 mod，
-把《怪物猎人：崛起》的瞄准与射击手感搬进来。
+为 `MHGURecomp 0.20.3` 移植版重弩（HBG）提供接近《怪物猎人：崛起》的键鼠与手柄操作手感，并内置手柄键位自定义菜单。
 
-> 本 mod 仅因本人爱玩重弩而用 AI 制作，本人不懂代码。
+---
 
-> 非官方 mod，与 Capcom / Nintendo 无关；不含任何游戏本体资源，只提供引擎模块（DLL）与配置。
+## 默认键位说明
 
-## 功能
+### 1. 键鼠默认键位（跟随 `mhgurecomp.ini`）
+- `WASD`：移动
+- `鼠标左键`：射击 / 收刀态按左键直接拔刀
+- `鼠标右键`：瞄准（按住）
+- `R`：拔刀 / 装填
+- `E`：收刀
+- `空格`：翻滚
+- `左Shift`：奔跑
+- `C`：蹲下
+- `滚轮`：切弹药
+- `Ctrl+滚轮`：切道具栏
 
-1. 瞄准左右平移不转身（面向准星横移）
-2. 一按瞄准立刻转向视角方向
-3. 瞄准中停下不瞬移
-4. 瞄准中 W/A/S/D + 空格 = 前/后/左/右翻滚
-5. 蹲射（勇气重弩）中 WASD 不再转动镜头
-6. 蹲射选弹：滚轮翻动、左键确认、确认后直接开火
-7. 空弹左键直接装填（含瞄准态）
-8. 滚轮切弹药 / Ctrl+滚轮切道具栏
-9. 任务开始所有弹种满装填；滚轮切弹保留各弹种弹夹状态
+> 说明：键鼠设置会自动读取并跟随游戏根目录 `mhgurecomp.ini` 中的 `[Actions.Kbm.Weapon.HBG]`，在游戏内改键后无需修改模组配置。
 
-键位与游戏内 `mhgurecomp.ini` 同步（改键后无需改本 mod）。
+### 2. 手柄默认键位（崛起手感 · Xbox / Switch Pro 通用）
+| 动作 | 默认键 | 配置文件键名 (`rise_aim.ini` `[Gamepad]`) |
+|---|---|---|
+| 瞄准 | `LT` | `pad_aim=LT` |
+| 射击（含收刀拔枪 / 空弹装填） | `RT` | `pad_shoot=RT` |
+| 收刀 | `X` | `pad_sheathe=X` |
+| 装填 | `Y` | `pad_reload=Y` |
+| 翻滚 | `A` | `pad_dodge=A` |
+| 交互 / 确定 | `B` | `pad_interact=B` |
+| 奔跑 | `RB` 或 `L3`（按下左摇杆） | `pad_run=RB|L3` |
+| 慢走 | `LB` | `pad_walk=LB` |
+| 切换弹药（上 / 下） | 十字键 `上` / `下` | `pad_ammo_up=DPAD_UP` / `pad_ammo_down=DPAD_DOWN` |
+| 切换道具栏（左 / 右） | 十字键 `左` / `右` | `pad_item_left=DPAD_LEFT` / `pad_item_right=DPAD_RIGHT` |
 
-## 安装
+---
 
-1. 关闭游戏
-2. **把 zip 直接解压到游戏根目录**（`mhgurecomp.exe` 所在的那一层），双击 `安装.bat`
-3. 脚本会自动把 `engine_modules/riseaim` 放好，并在 `engine_modules/enabled.txt` 里补一行 `riseaim`
-4. 启动游戏，`log.txt` 出现 `[riseaim] v1.0.4` 即生效
+## 手柄改键与游戏内菜单设置
 
-（也可以手动把 `engine_modules` 覆盖进游戏根目录，再自己往 `enabled.txt` 加一行 `riseaim`。）
+模组提供**游戏内独立设置页**与 **INI 热加载** 两种改键方式（完全独立于键鼠，**绝不修改** `mhgurecomp.ini`）：
 
-## 卸载
+1. **游戏内菜单修改（推荐）**：
+   - 键盘按 `Insert`（或手柄按 `Start + Back` / 键盘按 `F1` 打开设置 → `Mods` → `Open the Forge menu`），即可打开独立窗口 **「Rise Aim - 手柄设置 (Rise HBG)」**。
+   - 每个动作支持绑定 **1~2 个按键**（主键 + 副键）：点击按键按钮后直接按下手柄按键即可改绑（按 `Esc` 取消），也可以点左右 `<` `>` 步进切换或 `X` 清空副键。
+   - 支持一键 **「恢复默认 / Reset Defaults」**，改完自动写入 `engine_modules\riseaim\rise_aim.ini` 并立即生效，无需重启游戏。
+2. **手动编辑配置文件（支持热加载）**：
+   - 打开 `<游戏目录>\engine_modules\riseaim\rise_aim.ini` 的 `[Gamepad]` 段直接编辑（如 `pad_run=RB|L3`），保存后切回游戏约 0.2 秒内自动热加载生效。
+   - 可用按键名：`A`、`B`、`X`、`Y`、`LB`、`RB`、`LT`、`RT`、`L3`、`R3`、`DPAD_UP`、`DPAD_DOWN`、`DPAD_LEFT`、`DPAD_RIGHT`、`None`（也兼容 `ZL/ZR/L1/R1/L2/R2/LStick/RStick` 等别名）。
+3. **冲突保护规则**：
+   - 同一手柄按键不允许同时绑定两个动作；发生冲突时菜单与日志会明确报错（`CONFLICT`）并拒绝生效，保留上一份有效配置，不会静默覆盖。
+   - 写入不存在的键名会记录 `ERROR` 日志并回退默认键位，不会崩溃。
 
-删除 `<游戏目录>/engine_modules/riseaim`，并从 `enabled.txt` 去掉 `riseaim` 那一行。
+---
 
-## 版本
+## 功能清单
 
-| 版本 | 变更 |
-|---|---|
-| v1.0.4 | 新增手柄适配（Xbox/XInput 与 Switch Pro 布局）：射击键收刀拔枪 + 空弹装填（含瞄准态），免改键免驱动 |
-| v1.0.3 | 左键拔刀/空弹装填改为直接读游戏内存（不再依赖外部进程、不再有本机硬编码路径），装 zip 即全部功能可用 |
-| v1.0.2 | 进场满装填 + 切弹保留各弹种弹夹状态 |
-| v1.0.1 | 瞄准移动中开火准星瞬移（121–133 px → 0.01–0.06 px）|
-| v1.0.0 | 首个整合版：侧移、入瞄对齐、停下不瞬移、方向翻滚、蹲射 WASD、蹲射选弹 |
+1. **瞄准左右平移不转身（面向准星横移）**：按住瞄准键时横移，猎人保持面朝准星方向横向平移，不再原地转身。
+2. **一按瞄准立刻转向视角方向**：进入瞄准时，角色立即对齐当前镜头朝向，指哪瞄哪。
+3. **瞄准中停下不瞬移**：瞄准平移过程中松开移动停下时，准星与镜头保持稳定，不发生方向回弹或瞬移跳变。
+4. **瞄准中带方向翻滚**：瞄准期间配合方向键与翻滚键，可按对应方向直接前/后/左/右翻滚回避。
+5. **蹲射（勇气重弩）中方向移动不再转动镜头，准星瞄准独立可控**。
+6. **蹲射选弹界面：滚轮翻动、左键确认、确认后可直接开火**。
+7. **空弹左键/手柄射击键直接装填（含瞄准态）**：弹匣打空后按射击键立即开始装填。
+8. **滚轮切弹药 / Ctrl+滚轮切道具栏（键鼠）** + **十字键上下切弹/左右切道具（手柄）**。
+9. **进场满装填 + 切弹保留弹夹状态**：进入狩猎任务时背包内所有有库存弹种默认满弹夹，切弹按弹种各自保留弹夹余弹（0 库存保持 0，装填正常扣减背包）。
+10. **手柄崛起键位适配与内置自定义菜单（Xbox / Switch Pro）**：默认按崛起重弩手感，支持手柄直接拔枪/空弹装填、自定义 1~2 键与游戏内 Forge 独立菜单页，免装第三方驱动或映射软件。
 
-## Compatibility
+---
 
-- Built for **MHGURecomp** (the PC port of Monster Hunter Generations Ultimate) **0.20.3**, module API `api=1`.
-- **No other version is tested**: the Switch original, Yuzu / Ryujinx, other ports, or any non-0.20.3 build are
-  unsupported. The mod hooks engine-module APIs and hard-coded addresses matched to 0.20.3; a different build
-  needs re-mapping.
-- Full source (`src/`) and build notes (`docs/BUILD.md`) are included, so you can port it yourself — porting is
-  mostly re-locating the address table and re-running the regression checks.
+## 安装方法
 
-## English
+**方式一（推荐，双击就行）**：把整个「崛起重弩手感mod」文件夹放进游戏根目录（和 `mhgurecomp.exe` 同一层），双击里面的 `安装.bat`，它会自动复制文件并把 `riseaim` 写进 `engine_modules\enabled.txt`。
 
-A keyboard/mouse feel mod for Heavy Bowgun in the **MHGURecomp 0.20.3** PC port of
-Monster Hunter Generations Ultimate, bringing *Monster Hunter Rise*-style aiming.
-Unofficial; contains no game assets.
+**方式二（手动）**：
 
-> This mod was made with AI simply because I love playing Heavy Bowgun — I don't write code myself. See `package/README_EN.md` for details.
+1. **关闭游戏**（确保 `mhgurecomp.exe` 未在运行）。
+2. 将本压缩包解压后的 `engine_modules` 文件夹，**直接复制到游戏根目录并选择覆盖合并**（例如 `E:\MHGU-PC\Windows-MHGURecomp\`，使 `riseaim.dll` 与 `rise_aim.ini` 位于 `<游戏目录>\engine_modules\riseaim\`）。
+3. 检查 `<游戏目录>\engine_modules\enabled.txt`：
+   - 确保文件内包含单独一行 `riseaim`。
+   - 若该文件不存在，请新建并在其中写入一行 `riseaim`；若里面已有其他模块名称，请另起一行追加 `riseaim`，**不要覆盖原有内容**。
+4. 启动游戏即可。可在游戏根目录 `log.txt` 中看到以下两行日志确认生效：
+   - `[riseaim] v1.1.0 ...`
+   - `[engine modules] riseaim: loaded ...`
 
+---
 
+## 卸载方法
 
-## 适用范围
+关闭游戏后，直接删除 `<游戏目录>\engine_modules\riseaim` 整个文件夹即可（详细三步见 [卸载.md](卸载.md)）。
 
-- 仅适配 **MHGURecomp**（Monster Hunter Generations Ultimate 的 PC 移植版）**0.20.3**，模块接口 `api=1`。
-- **其他版本一概未测试**：Switch 原版、Yuzu / Ryujinx 等模拟器、其他移植版或非 0.20.3 的构建，均不保证可用。
-  本 mod 依赖该移植版的引擎模块接口与内存布局（地址表按 0.20.3 定位），版本变了就必须重新适配。
-- 仓库附带完整源码（`src/`）与构建说明（`docs/BUILD.md`），**需要的话可以自行移植到别的版本/别的移植版**；
-  移植工作主要是重新定位地址表并回归验证，代码结构不用重写。
+---
 
-## 源码
+## 已知限制
 
-```
-src/            引擎模块 C 源码（模块入口 riseaim.c）
-docs/BUILD.md   用 MSYS2 clang 编译成 riseaim.dll 的说明
-package/        预编译产物 + 配置 + 文档（直接安装用）
-```
+- **只针对重弩**：切为其他武器时模组会自动保持静默，不改变原版操作手感。
+- **不改游戏本体文件**：不会替换或修改任何游戏本体可执行文件与资源包。
+- **不改 `mhgurecomp.ini`**：安装、运行、改键和卸载均不会改动游戏主配置文件。
+- 基于 `MHGURecomp 0.20.3` 移植版接口构建，其他版本未作兼容性验证。
 
-编译方式见 `docs/BUILD.md`；目标为 MHGURecomp 0.20.3 的引擎模块接口（api=1）。
+---
 
-## 许可
+## 常见问题
 
-代码与文档以 MIT 发布；不包含任何 Capcom / Nintendo 资源。
+**Q：启动后功能没有生效怎么办？**
+请确认：
+1. `<游戏目录>\engine_modules\riseaim\` 目录下同时存在 `riseaim.dll` 和 `rise_aim.ini`。
+2. `<游戏目录>\engine_modules\enabled.txt` 中已有单独一行 `riseaim`。
+3. 检查 `<游戏目录>\engine_modules\riseaim\rise_aim.ini` 中 `Enabled=1` 且 `ProbeOnly=0`。
+4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.0` 与 `[engine modules] riseaim: loaded`。
+
+**Q：会和 `GUWheelCursor` 或其他 Forge/romfs mod 冲突吗？**
+不会。本模组通过引擎模块目录独立加载，不占用或覆盖 Forge mod 文件，可与 `GUWheelCursor` 等共存。
+
+**Q：如何临时关闭而不删除文件？**
+打开 `<游戏目录>\engine_modules\riseaim\rise_aim.ini`，将 `Enabled=1` 改为 `Enabled=0`，保存后重启游戏即可。

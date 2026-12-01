@@ -1,11 +1,12 @@
-# Rise HBG Feel Mod (v1.0.4)
+# Rise HBG Feel Mod (v1.1.0)
 
-Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3** a feel close to *Monster Hunter Rise*.
+Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3** a feel close to *Monster Hunter Rise*, with a built-in in-game gamepad keybind settings page.
 
 ---
 
-## Default key bindings
+## Default Key Bindings
 
+### 1. Keyboard & Mouse (follows `mhgurecomp.ini`)
 - `WASD` — move
 - `Left Mouse` — fire / draw weapon when sheathed
 - `Right Mouse` (hold) — aim
@@ -17,37 +18,56 @@ Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0
 - `Wheel` — cycle ammo
 - `Ctrl + Wheel` — cycle item bar
 
-> The mod reads your HBG bindings from `mhgurecomp.ini` in the game root at load time. If you rebind keys in-game, the mod follows — no separate config needed.
+> KBM bindings automatically follow `[Actions.Kbm.Weapon.HBG]` in `mhgurecomp.ini`.
+
+### 2. Gamepad Defaults (Rise HBG layout · Xbox / Switch Pro)
+| Action | Default | INI Key (`rise_aim.ini` `[Gamepad]`) |
+|---|---|---|
+| Aim | `LT` | `pad_aim=LT` |
+| Shoot (draw when sheathed / auto-reload on empty) | `RT` | `pad_shoot=RT` |
+| Sheathe | `X` | `pad_sheathe=X` |
+| Reload | `Y` | `pad_reload=Y` |
+| Dodge | `A` | `pad_dodge=A` |
+| Interact / Confirm | `B` | `pad_interact=B` |
+| Run | `RB` or `L3` | `pad_run=RB|L3` |
+| Slow Walk | `LB` | `pad_walk=LB` |
+| Ammo Up / Down | `DPAD_UP` / `DPAD_DOWN` | `pad_ammo_up` / `pad_ammo_down` |
+| Item Bar Left / Right | `DPAD_LEFT` / `DPAD_RIGHT` | `pad_item_left` / `pad_item_right` |
+
+---
+
+## Customizing Gamepad Bindings & In-Game Menu
+
+Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Gamepad]`), completely separate from KBM settings (`mhgurecomp.ini` is **never** modified):
+
+1. **In-game menu**: Press `Insert` (or `F1` / `Start + Back` → `Mods` → `Open the Forge menu`) to open **"Rise Aim - 手柄设置 (Rise HBG)"**. Click any binding button and press a gamepad button to capture (or use `<` / `>` / `X`), or click **Reset Defaults**; changes save and apply immediately.
+2. **INI hot-reload**: Edit `[Gamepad]` in `<game>\engine_modules\riseaim\rise_aim.ini` (1–2 keys separated by `|`). Changes hot-reload within ~0.2s. Valid key tokens: `A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `L3`, `R3`, `DPAD_UP`, `DPAD_DOWN`, `DPAD_LEFT`, `DPAD_RIGHT`, `None` (aliases like `ZL/ZR/L1/R1/L2/R2/LStick/RStick` are also accepted).
+3. **Conflict & error safety**: Binding the same gamepad key to two actions logs `CONFLICT` and rejects the conflicting config instead of silently dropping a binding; invalid key names log `ERROR` and fall back safely without crashing.
 
 ---
 
 ## Features
 
-1. **Aim-strafe without turning** — while holding `Right Mouse`, pressing `A` / `D` slides the hunter sideways while still facing the reticle; no more turning in place.
-2. **Instant snap to camera on aim** — pressing `Right Mouse` immediately aligns the hunter with the current camera direction.
-3. **No reticle jump when stopping** — releasing `WASD` while aim-strafing keeps the reticle steady (no rebound or snap).
-4. **Directional dodge while aiming** — hold `Right Mouse` and press `W`/`A`/`S`/`D` + `Space` to roll forward/left/back/right relative to the camera.
-5. **No WASD camera drift during crouch fire (Valor HBG)** — inside crouch-fire, `WASD` no longer drags the camera; mouse aiming stays fully independent.
-6. **Crouch-fire ammo picker fixed** — scroll with the wheel, confirm with `Left Mouse`, then fire immediately.
-7. **Empty-mag shoot-button reload (KBM & Gamepad, including aiming)** — pressing `Left Mouse` or the gamepad shoot button on an empty magazine starts a reload right away, including while aiming.
-8. **Wheel ammo switching / Ctrl+Wheel item bar (KBM)** — one wheel notch = one ammo step (works while aiming); `Ctrl + Wheel` cycles the item bar.
-9. **Quest-entry full magazines & per-ammo clip persistence** — every carried fireable ammo type starts full on quest entry (0-count stays 0, clamped to clip cap and pouch), and wheel switching preserves each ammo's remaining clip count (reloading still deducts from the pouch).
-10. **Gamepad shoot-to-draw & empty-mag reload (Xbox / Switch Pro)** — supports both XInput (Xbox label layout) and Switch Pro (position layout) without extra drivers or remapping; pressing the shoot button while sheathed draws the HBG (preserving interact prompts near gather points/boxes/NPCs and `L + shoot` item-bar chords). Wheel/Ctrl+Wheel remain KBM-only.
+1. **Aim-strafe without turning** — while holding aim, pressing `A` / `D` slides the hunter sideways while still facing the reticle.
+2. **Instant snap to camera on aim** — pressing aim immediately aligns the hunter with the current camera direction.
+3. **No reticle jump when stopping** — releasing movement while aim-strafing keeps the reticle steady.
+4. **Directional dodge while aiming** — roll forward/left/back/right relative to the camera.
+5. **No WASD camera drift during crouch fire (Valor HBG)** — mouse aiming stays independent.
+6. **Crouch-fire ammo picker fixed** — scroll with wheel, confirm with `Left Mouse`, then fire immediately.
+7. **Empty-mag shoot-button reload (KBM & Gamepad, including aiming)**.
+8. **Wheel ammo switching / Ctrl+Wheel item bar (KBM)** + **D-Pad Up/Down ammo & Left/Right item bar (Gamepad)**.
+9. **Quest-entry full magazines & per-ammo clip persistence**.
+10. **Rise-style HBG gamepad customization & in-game menu (Xbox / Switch Pro)** — zero external drivers or background processes required.
 
 ---
 
 ## Installation
 
 1. **Close the game** (`mhgurecomp.exe` must not be running).
-2. Copy the `engine_modules` folder from this archive into the **game root** and merge/overwrite
-   (e.g. `E:\MHGU-PC\Windows-MHGURecomp\`, so that `riseaim.dll` and `rise_aim.ini` end up in
-   `<game>\engine_modules\riseaim\`).
-3. Check `<game>\engine_modules\enabled.txt`:
-   - it must contain a line reading `riseaim`;
-   - if the file does not exist, create it with that single line; if other modules are listed, add
-     `riseaim` on its own line — do not overwrite the existing entries.
+2. Copy the `engine_modules` folder from this archive into the **game root** and merge/overwrite (or run `安装.bat`).
+3. Ensure `<game>\engine_modules\enabled.txt` contains a line reading `riseaim`.
 4. Launch the game. Confirm in `<game>\log.txt`:
-   - `[riseaim] v1.0.4 ...`
+   - `[riseaim] v1.1.0 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---
@@ -55,31 +75,3 @@ Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0
 ## Uninstallation
 
 Close the game and delete `<game>\engine_modules\riseaim`. Nothing else is modified.
-
----
-
-## Known limitations
-
-- **Heavy Bowgun only** — the mod stays idle for other weapon types.
-- **No game files are modified** — no executables or resource packs are patched.
-- **`mhgurecomp.ini` is never edited** by install, runtime or uninstall.
-- Built against the `MHGURecomp 0.20.3` module API; other builds are untested.
-
----
-
-## FAQ
-
-**Q: Installed but nothing happens?**
-Check that 1) `<game>\engine_modules\riseaim\` contains both `riseaim.dll` and `rise_aim.ini`;
-2) `enabled.txt` lists `riseaim` on its own line; 3) `rise_aim.ini` has `Enabled=1` and `ProbeOnly=0`;
-4) `log.txt` shows `[riseaim] v1.0.4` and `[engine modules] riseaim: loaded`.
-
-**Q: Does it conflict with Forge / romfs mods such as `GUWheelCursor`?**
-No. The mod loads through the engine module directory and does not touch Forge mod files, so it can
-coexist with them.
-
-**Q: Can I disable it without deleting files?**
-Set `Enabled=0` in `<game>\engine_modules\riseaim\rise_aim.ini` and restart the game.
-
-**Q: I rebound my keys in-game — does the mod follow?**
-Yes. It reads the HBG bindings from `mhgurecomp.ini` (fire, reload, aim, run, dodge, …) at load time.

@@ -11,6 +11,7 @@
 #include "leftdraw_fast.h"
 #include "act_hook.h"
 #include "keymap.h"
+#include "pad_config.h"
 
 /* ---- Guest address space & 0.20.3 verified offsets ---- */
 #define GUEST_BASE_U64 0x10000000000ull
@@ -29,16 +30,25 @@ typedef const char *(*fn_input_view_context)(void);
 typedef int (*fn_input_view_weapon)(void);
 typedef bool (*fn_bool_void)(void);
 typedef int (*fn_int_void)(void);
+typedef uint64_t (*fn_u64_u64)(uint64_t);
 
 extern void riseaim_log(const char *fmt, ...);
 #ifndef LEFTDRAW_TEST
 extern int reload_wheel_try_pad_reload(const char *btn_label, uint64_t frame);
+extern void reload_wheel_pad_ammo_step(int delta);
+extern void reload_wheel_pad_item_step(int delta);
+extern int pad_menu_is_capturing(void);
+extern void pad_menu_feed_capture(int pad_btn);
 #else
 static int reload_wheel_try_pad_reload(const char *btn_label, uint64_t frame) {
     (void)btn_label;
     (void)frame;
     return 0;
 }
+static void reload_wheel_pad_ammo_step(int delta) { (void)delta; }
+static void reload_wheel_pad_item_step(int delta) { (void)delta; }
+static int pad_menu_is_capturing(void) { return 0; }
+static void pad_menu_feed_capture(int pad_btn) { (void)pad_btn; }
 #endif
 
 static fn_act_inject p_act_inject;
@@ -49,6 +59,8 @@ static fn_bool_void p_menuptr_open;
 static fn_bool_void p_chat_active;
 static fn_bool_void p_mouse_free;
 static fn_bool_void p_textinput_active;
+static fn_bool_void p_act_split;
+static fn_u64_u64 p_act_injected;
 static fn_int_void p_last_device;
 static volatile uint64_t *p_present_count;
 static HANDLE g_fast_thread;
@@ -69,7 +81,12 @@ static int g_retries;
 static int g_retry_from_sdl;
 static int g_release_armed;
 static int g_fallback_drawn;
-static int g_prev_pad_a_down;
+static uint32_t g_prev_capture_mask;
+static uint32_t g_prev_pad_act_mask;
+static uint64_t g_prev_pad_hold_added;
+static uint64_t g_pad_last_shoot_log_ms;
+static uint64_t g_pad_last_aim_log_ms;
+static uint64_t g_pad_last_run_log_ms;
 static int g_pad_draw_pending;
 static uint64_t g_pad_draw_deadline;
 static char g_pad_draw_btn[24];
@@ -152,19 +169,7 @@ static uint32_t read_live_target(uint32_t pl) {
 #endif
 }
 
-static const char *pad_code_name(int code) {
-    if (code == ACTHOOK_PAD_LT) return "pad:lt";
-    if (code == ACTHOOK_PAD_RT) return "pad:rt";
-    switch (code - ACTHOOK_PAD_BASE) {
-    case 0: return "pad:south";
-    case 1: return "pad:east";
-    case 2: return "pad:west";
-    case 3: return "pad:north";
-    case 9: return "pad:lb";
-    case 10: return "pad:rb";
-    default: return "pad:attack_a";
-    }
-}
+#define ACT_BIT(id) (1ull << (id))
 
 int leftdraw_fast_should_inject_on_edge(int rising, int falling,
                                         int snapshot_valid, int drawn) {
@@ -172,8 +177,6 @@ int leftdraw_fast_should_inject_on_edge(int rising, int falling,
 }
 
 uint64_t leftdraw_fast_retry_frame(uint64_t injected_frame) {
-    // act_inject(frame, 8) is active through frame + 7.  Leave frame + 8
-    // released so a retry at frame + 9 is a new X press, not one long hold.
     return injected_frame + 9;
 }
 
@@ -223,102 +226,335 @@ static void stamp_frame0_attack_x(uint64_t *hold, uint64_t *pulse, int nvars) {
     }
 }
 
+static int pad_btn_is_held(const ActHookHost *host, PadButton btn) {
+    if (!host || btn <= PAD_BTN_NONE || btn >= PAD_BTN_COUNT) return 0;
+    int code = pad_button_to_act_code(btn);
+    if (code && host->held && host->held(host->user, code)) return 1;
+    if (btn == PAD_BTN_LT && ((host->sw_script >> 8) & 1ull)) return 1;
+    if (btn == PAD_BTN_RT && ((host->sw_script >> 9) & 1ull)) return 1;
+    return 0;
+}
+
+static uint64_t tier0_hunt_bits_for_btn(const ActHookHost *host, PadButton btn) {
+    switch (btn) {
+    case PAD_BTN_A:
+    case PAD_BTN_B:
+    case PAD_BTN_X:
+    case PAD_BTN_Y:
+        return ACT_BIT(ACTHOOK_ATTACK_A) | ACT_BIT(ACTHOOK_INTERACT) |
+               ACT_BIT(ACTHOOK_OPEN_TALK) | ACT_BIT(ACTHOOK_DODGE) |
+               ACT_BIT(ACTHOOK_CROUCH) | ACT_BIT(ACTHOOK_ATTACK_X) |
+               ACT_BIT(ACTHOOK_ITEM_USE);
+    case PAD_BTN_LB:
+        return ACT_BIT(ACTHOOK_FIELD_L);
+    case PAD_BTN_RB:
+        return ACT_BIT(ACTHOOK_DASH) | ACT_BIT(ACTHOOK_WEAPON_R);
+    case PAD_BTN_LT:
+        return ACT_BIT(ACTHOOK_FIELD_ZL);
+    case PAD_BTN_RT:
+        return ACT_BIT(ACTHOOK_FIELD_ZR) | (host && host->dash_zr ? ACT_BIT(ACTHOOK_DASH) : 0ull);
+    case PAD_BTN_L3:
+        return ACT_BIT(ACTHOOK_FIELD_L3);
+    case PAD_BTN_R3:
+        return ACT_BIT(ACTHOOK_FIELD_R3);
+    case PAD_BTN_DPAD_UP:
+        return ACT_BIT(ACTHOOK_CROSS_UP);
+    case PAD_BTN_DPAD_DOWN:
+        return ACT_BIT(ACTHOOK_CROSS_DOWN);
+    case PAD_BTN_DPAD_LEFT:
+        return ACT_BIT(ACTHOOK_CROSS_LEFT);
+    case PAD_BTN_DPAD_RIGHT:
+        return ACT_BIT(ACTHOOK_CROSS_RIGHT);
+    default:
+        return 0ull;
+    }
+}
+
+static uint64_t collect_kbm_keep_mask(const ActHookHost *host, uint64_t frame) {
+    uint64_t keep = p_act_injected ? p_act_injected(frame) : 0ull;
+    if (keymap_is_down(KM_ATTACK_X)) keep |= ACT_BIT(ACTHOOK_ATTACK_X);
+    if (keymap_is_down(KM_ATTACK_A)) keep |= ACT_BIT(ACTHOOK_ATTACK_A) | ACT_BIT(ACTHOOK_INTERACT);
+    if (keymap_is_down(KM_CHORD_XA)) keep |= ACT_BIT(ACTHOOK_CHORD_XA);
+    if (keymap_is_down(KM_WEAPON_R)) keep |= ACT_BIT(ACTHOOK_WEAPON_R) | ACT_BIT(ACTHOOK_DASH);
+    if (keymap_is_down(KM_ITEM_USE)) keep |= ACT_BIT(ACTHOOK_ITEM_USE);
+    if (keymap_is_down(KM_INTERACT)) keep |= ACT_BIT(ACTHOOK_INTERACT) | ACT_BIT(ACTHOOK_OPEN_TALK);
+    if (keymap_is_down(KM_DASH)) keep |= ACT_BIT(ACTHOOK_DASH) | ACT_BIT(ACTHOOK_WEAPON_R);
+    if (keymap_is_down(KM_DODGE)) keep |= ACT_BIT(ACTHOOK_DODGE);
+    if (keymap_is_down(KM_CROUCH)) keep |= ACT_BIT(ACTHOOK_CROUCH);
+    if (keymap_is_down(KM_FIELD_L)) keep |= ACT_BIT(ACTHOOK_FIELD_L);
+    if (keymap_is_down(KM_FIELD_ZL)) keep |= ACT_BIT(ACTHOOK_FIELD_ZL);
+    if (keymap_is_down(KM_FIELD_ZR)) keep |= ACT_BIT(ACTHOOK_FIELD_ZR);
+
+    if (host && host->sw_sources && host->held) {
+        static const struct { int sw; int act; } kbm_extra[] = {
+            {4, ACTHOOK_FIELD_L3},
+            {5, ACTHOOK_FIELD_R3},
+            {12, ACTHOOK_CROSS_LEFT},
+            {13, ACTHOOK_CROSS_UP},
+            {14, ACTHOOK_CROSS_RIGHT},
+            {15, ACTHOOK_CROSS_DOWN},
+        };
+        for (size_t i = 0; i < sizeof kbm_extra / sizeof kbm_extra[0]; i++) {
+            int codes[8];
+            int n = host->sw_sources(host->user, kbm_extra[i].sw, 1, codes, 8);
+            for (int j = 0; j < n && j < 8; j++) {
+                if (host->held(host->user, codes[j])) {
+                    keep |= ACT_BIT(kbm_extra[i].act);
+                    break;
+                }
+            }
+        }
+    }
+    return keep;
+}
+
 static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
                               uint64_t *pulse, int nvars, uint64_t frame) {
     if (!InterlockedCompareExchange(&g_fast_enabled, 0, 0) || !host || !hold || !pulse) {
         return;
     }
 
-    int pad_a_code = 0;
-    int pad_a_down = 0;
-    if (host->sw_sources && host->held) {
-        int codes[16];
-        int n = host->sw_sources(host->user, 0 /* BTN_A */, 0 /* dev 0 = pad */, codes, 16);
-        for (int i = 0; i < n && i < 16; i++) {
-            if (host->held(host->user, codes[i])) {
-                pad_a_code = codes[i];
-                pad_a_down = 1;
+    uint32_t raw_btn_mask = 0;
+    for (int b = 1; b < PAD_BTN_COUNT; b++) {
+        if (pad_btn_is_held(host, (PadButton)b)) {
+            raw_btn_mask |= (1u << b);
+        }
+    }
+    uint32_t cap_edges = raw_btn_mask & ~g_prev_capture_mask;
+    g_prev_capture_mask = raw_btn_mask;
+
+    if (pad_menu_is_capturing()) {
+        for (int b = 1; b < PAD_BTN_COUNT; b++) {
+            if ((cap_edges >> b) & 1u) {
+                pad_menu_feed_capture(b);
                 break;
             }
         }
-    }
-    if (!pad_a_down && nvars > ACTHOOK_HBG_VAR &&
-        ((hold[ACTHOOK_HBG_VAR] >> ACTHOOK_ATTACK_A) & 1ull) &&
-        p_last_device && p_last_device() == 0 &&
-        !keymap_is_down(KM_ATTACK_A) && !(host->sw_script & 1ull)) {
-        pad_a_down = 1;
-    }
-
-    int pad_a_rising = pad_a_down && !g_prev_pad_a_down;
-    g_prev_pad_a_down = pad_a_down;
-    if (!pad_a_rising) return;
-
-    const char *context = p_input_view_context ? p_input_view_context() : NULL;
-    int weapon = p_input_view_weapon ? p_input_view_weapon() : -99;
-    int in_field_hbg = (context && strcmp(context, "FIELD") == 0 && weapon == 4);
-    int ui_blocked = ui_blocks_hunt_input();
-    int modifier_blocked = 0;
-    if (nvars > ACTHOOK_HBG_VAR) {
-        uint64_t mod_mask = (1ull << ACTHOOK_FIELD_L) |
-                            (1ull << ACTHOOK_ATTACK_X) |
-                            (1ull << ACTHOOK_CHORD_XA);
-        modifier_blocked = (hold[ACTHOOK_HBG_VAR] & mod_mask) != 0ull;
-    }
-    if (host->suppress || !in_field_hbg || ui_blocked || modifier_blocked) return;
-
-    uint32_t pl = 0;
-    int live_drawn = 0;
-    int live_valid = read_live_drawn(&pl, &live_drawn);
-    uint32_t target = live_valid ? read_live_target(pl) : 0u;
-    const char *btn_name = pad_a_code ? pad_code_name(pad_a_code) : "pad:attack_a";
-    uint64_t tick = GetTickCount64();
-
-    AcquireSRWLockExclusive(&g_draw_lock);
-    int from_fallback = 0;
-    int drawn = leftdraw_fast_resolve_drawn(
-        live_valid, live_drawn, &g_fallback_drawn, in_field_hbg,
-        0, 0, &from_fallback);
-
-    if (!drawn) {
-        if (leftdraw_fast_pad_action(1, 0, 1, 0, 0, 0, target, 0, 0, 0, 0) != LEFTDRAW_PAD_DRAW) {
-            ReleaseSRWLockExclusive(&g_draw_lock);
-            return;
-        }
-        if (g_last_inject && tick - g_last_inject < 120) {
-            ReleaseSRWLockExclusive(&g_draw_lock);
-            return;
-        }
-        if (!p_act_inject) {
-            ReleaseSRWLockExclusive(&g_draw_lock);
-            return;
-        }
-        g_last_inject = tick;
-        g_retry_strip_mask = ACTHOOK_STRIP_PAD_DRAW;
-        g_retry_from_sdl = 1;
-        if (from_fallback) {
-            g_fallback_drawn = 1;
-            g_retry_until = 0;
-        } else {
-            g_retry_until = tick + 400;
-            g_retry_at_frame = leftdraw_fast_retry_frame(frame);
-            g_retries = 0;
-        }
-        inject_x_mask(frame, ACTHOOK_STRIP_PAD_DRAW);
-        g_pad_draw_pending = 1;
-        g_pad_draw_deadline = tick + 1000;
-        snprintf(g_pad_draw_btn, sizeof g_pad_draw_btn, "%s", btn_name);
-        ReleaseSRWLockExclusive(&g_draw_lock);
-
-        stamp_frame0_attack_x(hold, pulse, nvars);
-        riseaim_log("[leftdraw-fast] pad_draw trigger btn=%s frame=%llu drawn_before=0\n",
-                    btn_name, (unsigned long long)frame);
+        acthook_set_pad_walk(0, "", frame);
+        g_prev_pad_act_mask = 0;
+        g_prev_pad_hold_added = 0;
         return;
     }
 
-    ReleaseSRWLockExclusive(&g_draw_lock);
-    if (reload_wheel_try_pad_reload(btn_name, frame)) {
-        stamp_frame0_attack_x(hold, pulse, nvars);
+    PadConfig cfg;
+    pad_config_get(&cfg);
+    if (!cfg.enabled) {
+        acthook_set_pad_walk(0, "", frame);
+        g_prev_pad_act_mask = 0;
+        g_prev_pad_hold_added = 0;
+        return;
     }
+
+    const char *context = p_input_view_context ? p_input_view_context() : NULL;
+    int weapon = p_input_view_weapon ? p_input_view_weapon() : -99;
+    int ui_blocked = ui_blocks_hunt_input();
+
+    /* Town confirm helper: ensure configured Interact button confirms in TOWN on both Xbox & Switch Pro */
+    if (!host->suppress && !ui_blocked && context && strcmp(context, "TOWN") == 0 && nvars > ACTHOOK_HBG_VAR) {
+        int ti = pad_btn_is_held(host, cfg.keys[PAD_ACT_INTERACT][0]) ||
+                 pad_btn_is_held(host, cfg.keys[PAD_ACT_INTERACT][1]);
+        if (ti) {
+            hold[0] |= ACT_BIT(ACTHOOK_TOWN_INTERACT);
+            hold[ACTHOOK_HBG_VAR] |= ACT_BIT(ACTHOOK_TOWN_INTERACT);
+            hold[0] &= ~ACT_BIT(ACTHOOK_TOWN_CANCEL);
+            hold[ACTHOOK_HBG_VAR] &= ~ACT_BIT(ACTHOOK_TOWN_CANCEL);
+        }
+    }
+
+    int in_field_hbg = (context && strcmp(context, "FIELD") == 0 && weapon == 4);
+    if (host->suppress || !in_field_hbg || ui_blocked || nvars <= ACTHOOK_HBG_VAR) {
+        acthook_set_pad_walk(0, "", frame);
+        g_prev_pad_act_mask = 0;
+        g_prev_pad_hold_added = 0;
+        return;
+    }
+
+    uint32_t act_mask = 0;
+    PadButton act_btn[PAD_ACT_COUNT];
+    uint64_t strip_t0 = 0;
+    for (int a = 0; a < PAD_ACT_COUNT; a++) {
+        act_btn[a] = PAD_BTN_NONE;
+        for (int s = 0; s < 2; s++) {
+            PadButton b = cfg.keys[a][s];
+            if (b != PAD_BTN_NONE && ((raw_btn_mask >> b) & 1u)) {
+                act_mask |= (1u << a);
+                if (act_btn[a] == PAD_BTN_NONE) act_btn[a] = b;
+                strip_t0 |= tier0_hunt_bits_for_btn(host, b);
+            }
+        }
+    }
+
+    uint32_t act_rising = act_mask & ~g_prev_pad_act_mask;
+    g_prev_pad_act_mask = act_mask;
+
+    /* Strip leaked Tier-0 gamepad bits for bound buttons while preserving 100% of KBM & act_inject */
+    if (strip_t0) {
+        uint64_t keep = collect_kbm_keep_mask(host, frame);
+        uint64_t clr = strip_t0 & ~keep;
+        hold[ACTHOOK_HBG_VAR] &= ~clr;
+        pulse[ACTHOOK_HBG_VAR] &= ~clr;
+    }
+
+    int split = p_act_split ? (p_act_split() ? 1 : 0) : 1;
+    uint64_t added = 0;
+    uint64_t tick = GetTickCount64();
+
+    /* 1. Walk (slow move scaling in input_set hook) */
+    int walk_on = (act_mask >> PAD_ACT_WALK) & 1u;
+    acthook_set_pad_walk(walk_on, walk_on ? pad_button_name(act_btn[PAD_ACT_WALK]) : "", frame);
+    if ((act_rising >> PAD_ACT_WALK) & 1u) {
+        riseaim_log("[riseaim/pad] action=walk btn=%s frame=%llu\n",
+                    pad_button_name(act_btn[PAD_ACT_WALK]), (unsigned long long)frame);
+    }
+
+    /* 2. Aim */
+    if ((act_mask >> PAD_ACT_AIM) & 1u) {
+        added |= ACT_BIT(split ? ACTHOOK_WEAPON_R : ACTHOOK_DASH);
+        if (((act_rising >> PAD_ACT_AIM) & 1u) &&
+            (!g_pad_last_aim_log_ms || tick - g_pad_last_aim_log_ms >= 150ull)) {
+            g_pad_last_aim_log_ms = tick;
+            riseaim_log("[riseaim/pad] action=aim btn=%s frame=%llu\n",
+                        pad_button_name(act_btn[PAD_ACT_AIM]), (unsigned long long)frame);
+        }
+    }
+
+    /* 3. Run (RB | L3) */
+    if ((act_mask >> PAD_ACT_RUN) & 1u) {
+        added |= ACT_BIT(ACTHOOK_DASH);
+        if (((act_rising >> PAD_ACT_RUN) & 1u) &&
+            (!g_pad_last_run_log_ms || tick - g_pad_last_run_log_ms >= 150ull)) {
+            g_pad_last_run_log_ms = tick;
+            riseaim_log("[riseaim/pad] action=run btn=%s frame=%llu\n",
+                        pad_button_name(act_btn[PAD_ACT_RUN]), (unsigned long long)frame);
+        }
+    }
+
+    /* 4. Sheathe */
+    if ((act_mask >> PAD_ACT_SHEATHE) & 1u) {
+        added |= ACT_BIT(ACTHOOK_ITEM_USE);
+        if ((act_rising >> PAD_ACT_SHEATHE) & 1u) {
+            riseaim_log("[riseaim/pad] action=sheathe btn=%s frame=%llu\n",
+                        pad_button_name(act_btn[PAD_ACT_SHEATHE]), (unsigned long long)frame);
+        }
+    }
+
+    /* 5. Reload */
+    if ((act_mask >> PAD_ACT_RELOAD) & 1u) {
+        added |= ACT_BIT(ACTHOOK_ATTACK_X);
+        if ((act_rising >> PAD_ACT_RELOAD) & 1u) {
+            riseaim_log("[riseaim/pad] action=reload btn=%s frame=%llu\n",
+                        pad_button_name(act_btn[PAD_ACT_RELOAD]), (unsigned long long)frame);
+        }
+    }
+
+    /* 6. Dodge */
+    if ((act_mask >> PAD_ACT_DODGE) & 1u) {
+        added |= ACT_BIT(ACTHOOK_DODGE);
+        if ((act_rising >> PAD_ACT_DODGE) & 1u) {
+            riseaim_log("[riseaim/pad] action=dodge btn=%s frame=%llu\n",
+                        pad_button_name(act_btn[PAD_ACT_DODGE]), (unsigned long long)frame);
+        }
+    }
+
+    /* 7. Interact */
+    if ((act_mask >> PAD_ACT_INTERACT) & 1u) {
+        added |= ACT_BIT(ACTHOOK_INTERACT) | ACT_BIT(ACTHOOK_OPEN_TALK);
+        if ((act_rising >> PAD_ACT_INTERACT) & 1u) {
+            riseaim_log("[riseaim/pad] action=interact btn=%s frame=%llu\n",
+                        pad_button_name(act_btn[PAD_ACT_INTERACT]), (unsigned long long)frame);
+        }
+    }
+
+    /* 8. D-Pad Ammo Up/Down & Item Left/Right */
+    if ((act_rising >> PAD_ACT_AMMO_UP) & 1u) {
+        reload_wheel_pad_ammo_step(-1);
+        riseaim_log("[riseaim/pad] action=ammo_up btn=%s delta=-1 frame=%llu\n",
+                    pad_button_name(act_btn[PAD_ACT_AMMO_UP]), (unsigned long long)frame);
+    }
+    if ((act_rising >> PAD_ACT_AMMO_DOWN) & 1u) {
+        reload_wheel_pad_ammo_step(1);
+        riseaim_log("[riseaim/pad] action=ammo_down btn=%s delta=+1 frame=%llu\n",
+                    pad_button_name(act_btn[PAD_ACT_AMMO_DOWN]), (unsigned long long)frame);
+    }
+    if ((act_rising >> PAD_ACT_ITEM_LEFT) & 1u) {
+        reload_wheel_pad_item_step(-1);
+        riseaim_log("[riseaim/pad] action=item_left btn=%s delta=-1 frame=%llu\n",
+                    pad_button_name(act_btn[PAD_ACT_ITEM_LEFT]), (unsigned long long)frame);
+    }
+    if ((act_rising >> PAD_ACT_ITEM_RIGHT) & 1u) {
+        reload_wheel_pad_item_step(1);
+        riseaim_log("[riseaim/pad] action=item_right btn=%s delta=+1 frame=%llu\n",
+                    pad_button_name(act_btn[PAD_ACT_ITEM_RIGHT]), (unsigned long long)frame);
+    }
+
+    /* 9. Shoot (sheathed draw + empty-clip auto-reload + drawn fire) */
+    if ((act_mask >> PAD_ACT_SHOOT) & 1u) {
+        const char *btn_name = pad_button_name(act_btn[PAD_ACT_SHOOT]);
+        int shoot_rising = (act_rising >> PAD_ACT_SHOOT) & 1u;
+        uint32_t pl = 0;
+        int live_drawn = 0;
+        int live_valid = read_live_drawn(&pl, &live_drawn);
+        (void)live_valid;
+        uint32_t target = live_valid ? read_live_target(pl) : 0u;
+        (void)target;
+
+        AcquireSRWLockExclusive(&g_draw_lock);
+        int from_fallback = 0;
+        int drawn = leftdraw_fast_resolve_drawn(
+            live_valid, live_drawn, &g_fallback_drawn, in_field_hbg,
+            0, 0, &from_fallback);
+
+        if (!drawn) {
+            uint64_t mod_mask = ACT_BIT(ACTHOOK_FIELD_L) | ACT_BIT(ACTHOOK_ATTACK_X) | ACT_BIT(ACTHOOK_CHORD_XA);
+            int modifier_blocked = ((hold[ACTHOOK_HBG_VAR] | added) & mod_mask) != 0ull;
+            if (shoot_rising && !modifier_blocked && p_act_inject &&
+                (!g_last_inject || tick - g_last_inject >= 120ull)) {
+                g_last_inject = tick;
+                g_retry_strip_mask = ACTHOOK_STRIP_PAD_DRAW;
+                g_retry_from_sdl = 1;
+                if (from_fallback) {
+                    g_fallback_drawn = 1;
+                    g_retry_until = 0;
+                } else {
+                    g_retry_until = tick + 400ull;
+                    g_retry_at_frame = leftdraw_fast_retry_frame(frame);
+                    g_retries = 0;
+                }
+                inject_x_mask(frame, ACTHOOK_STRIP_PAD_DRAW);
+                g_pad_draw_pending = 1;
+                g_pad_draw_deadline = tick + 1000ull;
+                snprintf(g_pad_draw_btn, sizeof g_pad_draw_btn, "%s", btn_name);
+                ReleaseSRWLockExclusive(&g_draw_lock);
+
+                stamp_frame0_attack_x(hold, pulse, nvars);
+                riseaim_log("[leftdraw-fast] pad_draw trigger btn=%s frame=%llu drawn_before=0\n",
+                            btn_name, (unsigned long long)frame);
+                goto finish_pad_bits;
+            }
+            ReleaseSRWLockExclusive(&g_draw_lock);
+        } else {
+            int in_draw_win = (g_win_until && frame < g_win_until);
+            ReleaseSRWLockExclusive(&g_draw_lock);
+            if (!in_draw_win) {
+                if (shoot_rising && reload_wheel_try_pad_reload(btn_name, frame)) {
+                    stamp_frame0_attack_x(hold, pulse, nvars);
+                    goto finish_pad_bits;
+                }
+                added |= ACT_BIT(ACTHOOK_ATTACK_A);
+                if (shoot_rising && (!g_pad_last_shoot_log_ms || tick - g_pad_last_shoot_log_ms >= 120ull)) {
+                    g_pad_last_shoot_log_ms = tick;
+                    riseaim_log("[riseaim/pad] action=shoot btn=%s drawn=1 frame=%llu\n",
+                                btn_name, (unsigned long long)frame);
+                }
+            }
+        }
+    }
+
+finish_pad_bits:;
+    uint64_t new_pulse = added & ~g_prev_pad_hold_added;
+    g_prev_pad_hold_added = added;
+    hold[ACTHOOK_HBG_VAR] |= added;
+    pulse[ACTHOOK_HBG_VAR] |= new_pulse;
 }
 
 static void handle_attack_a_edge(int rising, int falling, int from_sdl) {
@@ -598,6 +834,8 @@ void leftdraw_fast_start(int enabled) {
     p_chat_active = (fn_bool_void)GetProcAddress(executable, "chat_active");
     p_mouse_free = (fn_bool_void)GetProcAddress(executable, "host_input_mouse_free");
     p_textinput_active = (fn_bool_void)GetProcAddress(executable, "textinput_active");
+    p_act_split = (fn_bool_void)GetProcAddress(executable, "act_split");
+    p_act_injected = (fn_u64_u64)GetProcAddress(executable, "act_injected");
     p_last_device = (fn_int_void)GetProcAddress(executable, "host_input_last_device");
     p_present_count = (volatile uint64_t *)GetProcAddress(executable, "g_present_count");
     riseaim_log("[leftdraw-fast] symbols act_inject=%d input_view_context=%d "
@@ -629,7 +867,12 @@ void leftdraw_fast_start(int enabled) {
     g_retry_from_sdl = 0;
     g_release_armed = 0;
     g_fallback_drawn = 0;
-    g_prev_pad_a_down = 0;
+    g_prev_capture_mask = 0;
+    g_prev_pad_act_mask = 0;
+    g_prev_pad_hold_added = 0;
+    g_pad_last_shoot_log_ms = 0;
+    g_pad_last_aim_log_ms = 0;
+    g_pad_last_run_log_ms = 0;
     g_pad_draw_pending = 0;
     g_pad_draw_deadline = 0;
     g_pad_draw_btn[0] = '\0';
@@ -638,6 +881,7 @@ void leftdraw_fast_start(int enabled) {
     InterlockedExchange(&g_fast_enabled, 1);
     if (g_hook_ok) {
         acthook_set_sample_cb(on_act_sample_pad);
+        input_set_hook_install();
     }
     g_fast_stop = 0;
     g_fast_thread = CreateThread(NULL, 0, fast_watcher, NULL, 0, NULL);
@@ -662,5 +906,7 @@ void leftdraw_fast_stop(void) {
         CloseHandle(g_fast_thread);
         g_fast_thread = NULL;
     }
+    acthook_set_pad_walk(0, "", 0);
+    input_set_hook_remove();
     acthook_remove();
 }

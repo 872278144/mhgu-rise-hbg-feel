@@ -6,7 +6,7 @@
 ## 环境
 
 - Windows x64
-- MSYS2（UCRT64 工具链）：`C:\msys64\ucrt64\bin\clang.exe`
+- MSYS2（UCRT64 工具链）：`C:\msys64\ucrt64\bin\gcc.exe`
 - 目标版本：MHGURecomp **0.20.3**（模块 API `api=1`）
 
 ## 编译
@@ -14,10 +14,10 @@
 在 `src/` 目录下：
 
 ```bash
-clang -O2 -Wall -Wextra -shared -o riseaim.dll   riseaim.c adapter.c aim_strafe.c mousecam.c reload_wheel.c   act_hook.c leftdraw_fast.c keymap.c
+gcc -O2 -Wall -Wextra -shared -o riseaim.dll riseaim.c adapter.c act_hook.c keymap.c pad_config.c pad_menu.c leftdraw_fast.c reload_wheel.c aim_strafe.c mousecam.c -lm
 ```
 
-不需要链接额外的 DLL（会引入 libatomic 依赖，导致模块静默加载失败）。
+不需要链接额外的非系统 DLL（否则会导致模块静默加载失败）。
 
 ## 部署
 
@@ -30,7 +30,7 @@ clang -O2 -Wall -Wextra -shared -o riseaim.dll   riseaim.c adapter.c aim_strafe.
 启动后看 `<游戏目录>/log.txt`：
 
 ```
-[riseaim] v1.0.2 · api=1 · port=0.20.3
+[riseaim] v1.1.0 · api=1 · port=0.20.3
 [engine modules] riseaim: loaded
 ```
 

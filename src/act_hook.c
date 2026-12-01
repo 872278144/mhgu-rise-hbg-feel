@@ -11,7 +11,9 @@
 //
 // Any mismatch (symbol, bytes, alignment, VirtualProtect...) => no patch.
 #include <windows.h>
+#include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "act_hook.h"
@@ -178,6 +180,118 @@ void acthook_remove(void) {
     riseaim_log("[acthook] removed suppressed_total=%llu", (unsigned long long)g_suppressed);
 }
 
+/* ---- input_set detour for gamepad slow-walk scaling ---- */
+static const unsigned char k_input_set_prologue[18] = {
+    0x41, 0x57, 0x41, 0x56,                         // push r15, r14
+    0x56, 0x57, 0x55, 0x53,                         // push rsi, rdi, rbp, rbx
+    0x48, 0x83, 0xEC, 0x28,                         // sub rsp, 0x28
+    0x44, 0x89, 0xCE,                               // mov esi, r9d
+    0x44, 0x89, 0xC7                                // mov edi, r8d
+};
+
+typedef void (*fn_input_set)(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry);
+static fn_input_set g_input_set_trampoline;
+static unsigned char *g_input_set_target;
+static unsigned char g_input_set_saved[16];
+static volatile LONG g_input_set_installed;
+static volatile LONG g_pad_walk_active;
+static volatile LONG64 g_pad_walk_frame;
+static char g_pad_walk_btn[24];
+static uint64_t g_pad_walk_last_log_ms;
+
+void acthook_set_pad_walk(int active, const char *btn_label, uint64_t frame) {
+    if (active && btn_label && btn_label[0]) {
+        snprintf(g_pad_walk_btn, sizeof g_pad_walk_btn, "%s", btn_label);
+    }
+    InterlockedExchange64(&g_pad_walk_frame, (LONG64)frame);
+    InterlockedExchange(&g_pad_walk_active, active ? 1 : 0);
+}
+
+static void hooked_input_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    if (InterlockedCompareExchange(&g_pad_walk_active, 0, 0) && (lx != 0 || ly != 0)) {
+        double mag = sqrt((double)lx * (double)lx + (double)ly * (double)ly);
+        if (mag > 15800.0) {
+            double s = 15800.0 / mag;
+            int32_t nlx = (int32_t)((double)lx * s);
+            int32_t nly = (int32_t)((double)ly * s);
+            uint64_t now = GetTickCount64();
+            if (!g_pad_walk_last_log_ms || now - g_pad_walk_last_log_ms >= 250ull) {
+                g_pad_walk_last_log_ms = now;
+                riseaim_log("[riseaim/pad] walk_scale btn=%s in=(%d,%d) out=(%d,%d) frame=%llu\n",
+                            g_pad_walk_btn[0] ? g_pad_walk_btn : "LB",
+                            (int)lx, (int)ly, (int)nlx, (int)nly,
+                            (unsigned long long)InterlockedCompareExchange64(&g_pad_walk_frame, 0, 0));
+            }
+            lx = nlx;
+            ly = nly;
+        }
+    }
+    g_input_set_trampoline(buttons, lx, ly, rx, ry);
+}
+
+int input_set_hook_install(void) {
+    if (g_input_set_installed) return 1;
+    HMODULE exe = GetModuleHandleA(NULL);
+    unsigned char *target = (unsigned char *)GetProcAddress(exe, "input_set");
+    if (!target) {
+        riseaim_log("[acthook] skip input_set: missing symbol\n");
+        return 0;
+    }
+    if (((uintptr_t)target & 15) != 0) {
+        riseaim_log("[acthook] skip input_set: not 16-aligned\n");
+        return 0;
+    }
+    if (memcmp(target, k_input_set_prologue, sizeof k_input_set_prologue) != 0) {
+        riseaim_log("[acthook] skip input_set: prologue differs\n");
+        return 0;
+    }
+    unsigned char *tramp = (unsigned char *)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!tramp) return 0;
+    memcpy(tramp, k_input_set_prologue, sizeof k_input_set_prologue);
+    make_jmp(tramp + sizeof k_input_set_prologue, target + sizeof k_input_set_prologue);
+
+    unsigned char patch[16];
+    make_jmp(patch, (const void *)hooked_input_set);
+    patch[14] = patch[15] = 0x90;
+
+    DWORD old = 0;
+    if (!VirtualProtect(target, 16, PAGE_EXECUTE_READWRITE, &old)) {
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return 0;
+    }
+    g_input_set_trampoline = (fn_input_set)(void *)tramp;
+    g_input_set_target = target;
+    memcpy(g_input_set_saved, target, 16);
+    int ok = swap16(target, g_input_set_saved, patch);
+    DWORD ignore;
+    VirtualProtect(target, 16, old, &ignore);
+    if (!ok) {
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        g_input_set_target = NULL;
+        return 0;
+    }
+    FlushInstructionCache(GetCurrentProcess(), target, 16);
+    InterlockedExchange(&g_input_set_installed, 1);
+    riseaim_log("[acthook] installed input_set=%p trampoline=%p\n", (void *)target, (void *)tramp);
+    return 1;
+}
+
+void input_set_hook_remove(void) {
+    if (!InterlockedCompareExchange(&g_input_set_installed, 0, 0) || !g_input_set_target) return;
+    InterlockedExchange(&g_pad_walk_active, 0);
+    unsigned char patch[16];
+    make_jmp(patch, (const void *)hooked_input_set);
+    patch[14] = patch[15] = 0x90;
+    DWORD old = 0, ignore;
+    if (VirtualProtect(g_input_set_target, 16, PAGE_EXECUTE_READWRITE, &old)) {
+        swap16(g_input_set_target, patch, g_input_set_saved);
+        VirtualProtect(g_input_set_target, 16, old, &ignore);
+        FlushInstructionCache(GetCurrentProcess(), g_input_set_target, 16);
+    }
+    InterlockedExchange(&g_input_set_installed, 0);
+    Sleep(30);
+}
+
 #else
 int acthook_filter_ex(uint64_t *hold, uint64_t *pulse, int nvars,
                       uint64_t frame, uint64_t from, uint64_t until,
@@ -195,4 +309,9 @@ int acthook_installed(void) { return 0; }
 int acthook_install(volatile uint64_t *p) { (void)p; return 0; }
 void acthook_remove(void) {}
 void acthook_set_sample_cb(ActHookSampleCb cb) { (void)cb; }
+int input_set_hook_install(void) { return 0; }
+void input_set_hook_remove(void) {}
+void acthook_set_pad_walk(int active, const char *btn_label, uint64_t frame) {
+    (void)active; (void)btn_label; (void)frame;
+}
 #endif

@@ -7,6 +7,7 @@
 #include "act_hook.h"
 #include "keymap.h"
 #include "leftdraw_fast.h"
+#include "pad_config.h"
 
 extern void riseaim_log(const char *fmt, ...);
 
@@ -712,6 +713,18 @@ int reload_wheel_try_pad_reload(const char *btn_label, uint64_t frame) {
     return try_auto_reload_impl(1, btn_label ? btn_label : "pad:attack_a", frame);
 }
 
+void reload_wheel_pad_ammo_step(int delta) {
+    if (!hunt_hbg_ready() || !delta) return;
+    enqueue_ammo_step(delta > 0 ? 1 : -1);
+}
+
+void reload_wheel_pad_item_step(int delta) {
+    if (!hunt_hbg_ready() || !delta) return;
+    int step = delta > 0 ? 1 : -1;
+    if (g_ibs_trampoline) g_ibs_trampoline(step);
+    else if (p_itembar_scroll && !g_ibs_installed) p_itembar_scroll(step);
+}
+
 /* ---- In-process host_input_event detour ---- */
 static void hooked_host_input_event(const void *ev) {
     if (!ev) {
@@ -1011,6 +1024,7 @@ static DWORD WINAPI reload_wheel_watcher(LPVOID unused) {
 
         if (tick >= next_ini_poll) {
             keymap_poll_reload();
+            pad_config_poll_reload();
             next_ini_poll = tick + 200ull;
         }
 

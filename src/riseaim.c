@@ -11,6 +11,8 @@
 #include "engine_module_api.h"
 #include "keymap.h"
 #include "leftdraw_fast.h"
+#include "pad_config.h"
+#include "pad_menu.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +45,7 @@ static void logf(const char *fmt, ...) {
 
 static void on_shutdown(void) {
     riseaim_jump_trace_stop();
+    pad_menu_stop();
     aim_strafe_stop();
     reload_wheel_stop();
     leftdraw_fast_stop();
@@ -57,7 +60,7 @@ MHGU_ENGINE_MODULE_EXPORT bool mhgu_engine_module_entry(const MhguHost *host, Mh
     if (host->module_dir) {
         strncpy(g_dir, host->module_dir, sizeof g_dir - 1);
     }
-    logf("v1.0.4 · api=%u · port=%s · dir=%s\n",
+    logf("v1.1.0 · api=%u · port=%s · dir=%s\n",
          host->api, host->port_version ? host->port_version : "?", g_dir);
 
     // 读一个 ini key（阶段 1 会读 MaxTurnRateDeg / AimFOV / Sensitivity）
@@ -76,9 +79,11 @@ MHGU_ENGINE_MODULE_EXPORT bool mhgu_engine_module_entry(const MhguHost *host, Mh
     // 自包含左键拔刀：直接从 guest 内存读取 PL_DRAWN，物理左键边沿注入 AttackX。
     // ProbeOnly=1 保持全路径只读。
     keymap_init(g_dir);
+    pad_config_init(g_dir);
     leftdraw_fast_start(!adapter_probe_only());
     reload_wheel_start(g_dir, !adapter_probe_only());
     aim_strafe_start(host, !adapter_probe_only());
+    pad_menu_start(!adapter_probe_only());
     riseaim_jump_trace_start(host);
 
     out->name = "Rise Aim (phase 1 probe + leftdraw)";
