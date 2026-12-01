@@ -24,11 +24,11 @@ Monster Hunter Generations Ultimate 的 PC 移植版 **MHGURecomp 0.20.3** 上�
 ## 安装
 
 1. 关闭游戏
-2. 把 `package/engine_modules` 覆盖到游戏根目录（与 `mhgurecomp.exe` 同层）
-3. 确认 `engine_modules/enabled.txt` 里有单独一行 `riseaim`
-4. 启动游戏，`log.txt` 出现 `[riseaim] v1.0.2` 与 `[engine modules] riseaim: loaded` 即生效
+2. **把 zip 直接解压到游戏根目录**（`mhgurecomp.exe` 所在的那一层），双击 `安装.bat`
+3. 脚本会自动把 `engine_modules/riseaim` 放好，并在 `engine_modules/enabled.txt` 里补一行 `riseaim`
+4. 启动游戏，`log.txt` 出现 `[riseaim] v1.0.3` 即生效
 
-也可以把 `package` 整个文件夹放进游戏根目录，双击 `安装.bat`。
+（也可以手动把 `engine_modules` 覆盖进游戏根目录，再自己往 `enabled.txt` 加一行 `riseaim`。）
 
 ## 卸载
 
