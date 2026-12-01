@@ -26,7 +26,7 @@ Monster Hunter Generations Ultimate 的 PC 移植版 **MHGURecomp 0.20.3** 上�
 1. 关闭游戏
 2. **把 zip 直接解压到游戏根目录**（`mhgurecomp.exe` 所在的那一层），双击 `安装.bat`
 3. 脚本会自动把 `engine_modules/riseaim` 放好，并在 `engine_modules/enabled.txt` 里补一行 `riseaim`
-4. 启动游戏，`log.txt` 出现 `[riseaim] v1.0.3` 即生效
+4. 启动游戏，`log.txt` 出现 `[riseaim] v1.0.4` 即生效
 
 （也可以手动把 `engine_modules` 覆盖进游戏根目录，再自己往 `enabled.txt` 加一行 `riseaim`。）
 
@@ -38,6 +38,7 @@ Monster Hunter Generations Ultimate 的 PC 移植版 **MHGURecomp 0.20.3** 上�
 
 | 版本 | 变更 |
 |---|---|
+| v1.0.4 | 新增手柄适配（Xbox/XInput 与 Switch Pro 布局）：射击键收刀拔枪 + 空弹装填（含瞄准态），免改键免驱动 |
 | v1.0.3 | 左键拔刀/空弹装填改为直接读游戏内存（不再依赖外部进程、不再有本机硬编码路径），装 zip 即全部功能可用 |
 | v1.0.2 | 进场满装填 + 切弹保留各弹种弹夹状态 |
 | v1.0.1 | 瞄准移动中开火准星瞬移（121–133 px → 0.01–0.06 px）|

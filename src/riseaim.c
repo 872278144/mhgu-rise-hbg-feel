@@ -57,7 +57,7 @@ MHGU_ENGINE_MODULE_EXPORT bool mhgu_engine_module_entry(const MhguHost *host, Mh
     if (host->module_dir) {
         strncpy(g_dir, host->module_dir, sizeof g_dir - 1);
     }
-    logf("v1.0.2 · api=%u · port=%s · dir=%s\n",
+    logf("v1.0.4 · api=%u · port=%s · dir=%s\n",
          host->api, host->port_version ? host->port_version : "?", g_dir);
 
     // 读一个 ini key（阶段 1 会读 MaxTurnRateDeg / AimFOV / Sensitivity）
@@ -73,7 +73,7 @@ MHGU_ENGINE_MODULE_EXPORT bool mhgu_engine_module_entry(const MhguHost *host, Mh
         return false;
     }
 
-    // 守护进程只发布状态；物理左键上沿在模块线程里直接注入 AttackX。
+    // 自包含左键拔刀：直接从 guest 内存读取 PL_DRAWN，物理左键边沿注入 AttackX。
     // ProbeOnly=1 保持全路径只读。
     keymap_init(g_dir);
     leftdraw_fast_start(!adapter_probe_only());

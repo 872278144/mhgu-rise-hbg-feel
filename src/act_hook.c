@@ -1,11 +1,13 @@
-// act_sample detour (ticket 2026-11-28-14).
+// act_sample detour (ticket 2026-11-28-14, extended for gamepad in ticket 54).
 //
 // mhgurecomp.exe 0.20.3: act_sample starts with 16 bytes of position
 // independent prologue (push r15..rbx; sub rsp,0x68) on a 16-byte aligned
 // address.  We replace those 16 bytes in ONE atomic cmpxchg16b with
 // `jmp [rip+0]; <abs64>; nop; nop`, and run the original through a trampoline
 // (the same 16 bytes + `jmp [rip+0]; <target+16>`).  The wrapper calls the
-// original, then clears AttackA from the snapshot while our window is open.
+// original, optionally notifies a sample callback (which may inject AttackX and
+// open a window on frame 0), then clears the configured strip_mask from the
+// snapshot while our window is open.
 //
 // Any mismatch (symbol, bytes, alignment, VirtualProtect...) => no patch.
 #include <windows.h>
@@ -16,17 +18,24 @@
 
 extern void riseaim_log(const char *fmt, ...);
 
-int acthook_filter(uint64_t *hold, uint64_t *pulse, int nvars,
-                   uint64_t frame, uint64_t from, uint64_t until) {
+int acthook_filter_ex(uint64_t *hold, uint64_t *pulse, int nvars,
+                      uint64_t frame, uint64_t from, uint64_t until,
+                      uint64_t strip_mask) {
     int changed = 0;
-    if (!hold || !pulse || !(frame >= from && frame < until)) return 0;
+    if (!hold || !pulse || !strip_mask || !(frame >= from && frame < until)) return 0;
     for (int v = 0; v < nvars; v++) {
         if (!(hold[v] >> ACTHOOK_ATTACK_X & 1)) continue;
-        if ((hold[v] | pulse[v]) >> ACTHOOK_ATTACK_A & 1) changed++;
-        hold[v] &= ~(1ull << ACTHOOK_ATTACK_A);
-        pulse[v] &= ~(1ull << ACTHOOK_ATTACK_A);
+        if ((hold[v] | pulse[v]) & strip_mask) changed++;
+        hold[v] &= ~strip_mask;
+        pulse[v] &= ~strip_mask;
     }
     return changed;
+}
+
+int acthook_filter(uint64_t *hold, uint64_t *pulse, int nvars,
+                   uint64_t frame, uint64_t from, uint64_t until) {
+    return acthook_filter_ex(hold, pulse, nvars, frame, from, until,
+                             ACTHOOK_STRIP_ATTACK_A);
 }
 
 #if defined(_WIN64)
@@ -43,24 +52,39 @@ typedef void (*fn_act_sample)(const void *host, SnapHead *out);
 
 static volatile uint64_t *g_frame;
 static volatile uint64_t g_from, g_until;
+static volatile uint64_t g_strip_mask = ACTHOOK_STRIP_ATTACK_A;
 static volatile LONG64 g_suppressed;
+static ActHookSampleCb volatile g_sample_cb;
 static fn_act_sample g_trampoline;
 static unsigned char *g_target;
 static unsigned char g_saved[16];
 static volatile LONG g_installed;
 
-void acthook_window(uint64_t from, uint64_t until) {
+void acthook_window_ex(uint64_t from, uint64_t until, uint64_t strip_mask) {
+    g_strip_mask = strip_mask ? strip_mask : ACTHOOK_STRIP_ATTACK_A;
     g_from = from;
     g_until = until;
 }
+
+void acthook_window(uint64_t from, uint64_t until) {
+    acthook_window_ex(from, until, ACTHOOK_STRIP_ATTACK_A);
+}
+
 uint64_t acthook_suppressed_count(void) { return (uint64_t)g_suppressed; }
 int acthook_installed(void) { return g_installed; }
+void acthook_set_sample_cb(ActHookSampleCb cb) { g_sample_cb = cb; }
 
 static void hooked_act_sample(const void *host, SnapHead *out) {
     g_trampoline(host, out);
+    uint64_t frame = g_frame ? *g_frame : (host ? ((const ActHookHost *)host)->frame : 0);
+    ActHookSampleCb cb = g_sample_cb;
+    if (cb && host) {
+        cb((const ActHookHost *)host, out->hold, out->pulse, ACTHOOK_VARS, frame);
+    }
     uint64_t until = g_until;
     if (until && g_frame) {
-        int n = acthook_filter(out->hold, out->pulse, ACTHOOK_VARS, *g_frame, g_from, until);
+        int n = acthook_filter_ex(out->hold, out->pulse, ACTHOOK_VARS,
+                                  frame, g_from, until, g_strip_mask);
         if (n) InterlockedAdd64(&g_suppressed, n);
     }
 }
@@ -116,6 +140,7 @@ int acthook_install(volatile uint64_t *present_count) {
     }
     g_frame = present_count;
     g_until = 0;
+    g_strip_mask = ACTHOOK_STRIP_ATTACK_A;
     g_trampoline = (fn_act_sample)(void *)tramp;
     g_target = target;
     memcpy(g_saved, k_prologue, 16);
@@ -136,6 +161,7 @@ int acthook_install(volatile uint64_t *present_count) {
 
 void acthook_remove(void) {
     if (!g_installed || !g_target) return;
+    g_sample_cb = NULL;
     g_until = 0;
     unsigned char patch[16], old_bytes[16];
     make_jmp(patch, (const void *)hooked_act_sample);
@@ -153,9 +179,20 @@ void acthook_remove(void) {
 }
 
 #else
+int acthook_filter_ex(uint64_t *hold, uint64_t *pulse, int nvars,
+                      uint64_t frame, uint64_t from, uint64_t until,
+                      uint64_t strip_mask) {
+    (void)hold; (void)pulse; (void)nvars; (void)frame;
+    (void)from; (void)until; (void)strip_mask;
+    return 0;
+}
+void acthook_window_ex(uint64_t from, uint64_t until, uint64_t strip_mask) {
+    (void)from; (void)until; (void)strip_mask;
+}
 void acthook_window(uint64_t from, uint64_t until) { (void)from; (void)until; }
 uint64_t acthook_suppressed_count(void) { return 0; }
 int acthook_installed(void) { return 0; }
 int acthook_install(volatile uint64_t *p) { (void)p; return 0; }
 void acthook_remove(void) {}
+void acthook_set_sample_cb(ActHookSampleCb cb) { (void)cb; }
 #endif

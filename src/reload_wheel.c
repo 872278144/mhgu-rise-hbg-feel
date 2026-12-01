@@ -6,6 +6,7 @@
 
 #include "act_hook.h"
 #include "keymap.h"
+#include "leftdraw_fast.h"
 
 extern void riseaim_log(const char *fmt, ...);
 
@@ -62,6 +63,7 @@ extern void riseaim_log(const char *fmt, ...);
 #define SDL_EVENT_KEY_DOWN_ID          0x300u
 #define SDL_EVENT_KEY_UP_ID            0x301u
 #define SDL_EVENT_MOUSE_BUTTON_DOWN_ID 0x401u
+#define SDL_EVENT_MOUSE_BUTTON_UP_ID   0x402u
 #define SDL_EVENT_MOUSE_WHEEL_ID       0x403u
 #define SDL_WHEEL_FLIPPED_VAL          1u
 
@@ -613,7 +615,9 @@ static void log_reload_diag(int empty, int atk_a_edge, int injected,
                 note ? note : "");
 }
 
-static int try_auto_reload(int from_sdl_event) {
+static int try_auto_reload_impl(int from_sdl_event, const char *pad_btn_label,
+                                uint64_t frame_override) {
+    int is_pad = (pad_btn_label != NULL);
     if (!from_sdl_event && !foreground_is_this_process()) return 0;
     uint32_t pl = read_local_player();
     uint8_t drawn = pl ? G_LD8(pl + PL_DRAWN) : 0;
@@ -625,29 +629,39 @@ static int try_auto_reload(int from_sdl_event) {
     int empty = (pl && ammo_max > 0 && ammo_cur == 0) ? 1 : 0;
 
     if (!hunt_hbg_ready()) {
-        if (p_input_view_weapon && p_input_view_weapon() == 4) {
+        if (!is_pad && p_input_view_weapon && p_input_view_weapon() == 4) {
             log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "not_ready");
         }
         return 0;
     }
     if (!pl || !drawn) {
-        log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, pl ? "not_drawn" : "no_player");
+        if (!is_pad) {
+            log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, pl ? "not_drawn" : "no_player");
+        }
         return 0;
     }
     if (is_siege_ammo_select(pl, act_st, act_no)) {
-        log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "siege_select");
+        if (!is_pad) {
+            log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "siege_select");
+        }
         return 0;
     }
     if (ammo_max == 0 || ammo_cur > 0) {
-        log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "not_empty");
+        if (!is_pad) {
+            log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "not_empty");
+        }
         return 0;
     }
     if (act_st == ACT_ST_WEAPON && act_no == ACT_NO_RELOAD) {
-        log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "already_reloading");
-        return 1;
+        if (!is_pad) {
+            log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "already_reloading");
+        }
+        return is_pad ? 0 : 1;
     }
     if (!p_act_inject || !p_present_count) {
-        log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "no_syms");
+        if (!is_pad) {
+            log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "no_syms");
+        }
         return 0;
     }
 
@@ -655,10 +669,12 @@ static int try_auto_reload(int from_sdl_event) {
     AcquireSRWLockExclusive(&g_reload_lock);
     if (g_last_reload_ms && (tick - g_last_reload_ms) < 200ull) {
         ReleaseSRWLockExclusive(&g_reload_lock);
-        log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "cooldown");
-        return 1;
+        if (!is_pad) {
+            log_reload_diag(empty, 1, 0, act_st, act_no, aim, ammo_cur, ammo_max, drawn, "cooldown");
+        }
+        return is_pad ? 0 : 1;
     }
-    uint64_t fp = *p_present_count;
+    uint64_t fp = frame_override ? frame_override : *p_present_count;
     unsigned win = calc_reload_frames();
     if (acthook_installed()) {
         acthook_window(fp, fp + (uint64_t)win);
@@ -673,11 +689,27 @@ static int try_auto_reload(int from_sdl_event) {
     ReleaseSRWLockExclusive(&g_reload_lock);
 
     log_reload_diag(empty, 1, 1, act_st, act_no, aim, ammo_cur, ammo_max, drawn,
-                    from_sdl_event ? "sdl_inject" : "poll_inject");
-    riseaim_log("[riseaim/reload] empty -> reload (source=%s) frame=%llu\n",
-                aim ? "aim-auto" : "auto",
-                (unsigned long long)fp);
+                    is_pad ? "pad_inject" : (from_sdl_event ? "sdl_inject" : "poll_inject"));
+    if (is_pad) {
+        riseaim_log("[riseaim/reload] pad_reload trigger btn=%s frame=%llu cur=0 max=%u aim=%d\n",
+                    pad_btn_label, (unsigned long long)fp, (unsigned)ammo_max, aim);
+        riseaim_log("[riseaim/reload] empty -> reload (source=%s) frame=%llu\n",
+                    aim ? "pad-aim-auto" : "pad-auto",
+                    (unsigned long long)fp);
+    } else {
+        riseaim_log("[riseaim/reload] empty -> reload (source=%s) frame=%llu\n",
+                    aim ? "aim-auto" : "auto",
+                    (unsigned long long)fp);
+    }
     return 1;
+}
+
+static int try_auto_reload(int from_sdl_event) {
+    return try_auto_reload_impl(from_sdl_event, NULL, 0);
+}
+
+int reload_wheel_try_pad_reload(const char *btn_label, uint64_t frame) {
+    return try_auto_reload_impl(1, btn_label ? btn_label : "pad:attack_a", frame);
 }
 
 /* ---- In-process host_input_event detour ---- */
@@ -701,6 +733,7 @@ static void hooked_host_input_event(const void *ev) {
         }
         if (!rep && vk_matches_sdl_scancode(keymap_vk(KM_ATTACK_A), sc)) {
             if (try_auto_reload(1)) return;
+            leftdraw_fast_on_sdl_attack_a(1);
         }
     } else if (type == SDL_EVENT_KEY_UP_ID) {
         uint32_t sc = *(const uint32_t *)(bytes + 0x18);
@@ -709,10 +742,19 @@ static void hooked_host_input_event(const void *ev) {
         } else {
             InterlockedExchange(&g_sdl_mod_ctrl, 0);
         }
+        if (vk_matches_sdl_scancode(keymap_vk(KM_ATTACK_A), sc)) {
+            leftdraw_fast_on_sdl_attack_a(0);
+        }
     } else if (type == SDL_EVENT_MOUSE_BUTTON_DOWN_ID) {
         uint8_t btn = *(const uint8_t *)(bytes + 0x18);
         if (vk_matches_sdl_mouse(keymap_vk(KM_ATTACK_A), btn)) {
             if (try_auto_reload(1)) return;
+            leftdraw_fast_on_sdl_attack_a(1);
+        }
+    } else if (type == SDL_EVENT_MOUSE_BUTTON_UP_ID) {
+        uint8_t btn = *(const uint8_t *)(bytes + 0x18);
+        if (vk_matches_sdl_mouse(keymap_vk(KM_ATTACK_A), btn)) {
+            leftdraw_fast_on_sdl_attack_a(0);
         }
     } else if (type == SDL_EVENT_MOUSE_WHEEL_ID && hunt_hbg_ready()) {
         uint32_t dir_flag = *(const uint32_t *)(bytes + 0x20);

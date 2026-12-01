@@ -1,17 +1,50 @@
 #pragma once
-// Suppress ACT_ATTACK_A in the ActSnap for the frames of our own injected
+// Suppress ACT_ATTACK_A (and optionally ACT_INTERACT / ACT_OPEN_TALK for
+// gamepad draw) in the ActSnap for the frames of our own injected
 // ACT_ATTACK_X, so the game sees a clean X (no X+A chord) while the physical
-// left button (= AttackA) is still down.  See leftdraw_fast.c.
+// fire button (= AttackA / Interact) is still down.  See leftdraw_fast.c.
+#include <stdbool.h>
 #include <stdint.h>
 
 // Mirrors of runtime/actions.h (checked by tests/test_act_hook.c).
-#define ACTHOOK_ATTACK_X 2
-#define ACTHOOK_ATTACK_A 3
-#define ACTHOOK_VARS     16
+#define ACTHOOK_ATTACK_X   2
+#define ACTHOOK_ATTACK_A   3
+#define ACTHOOK_CHORD_XA   5
+#define ACTHOOK_INTERACT   18
+#define ACTHOOK_FIELD_L    19
+#define ACTHOOK_OPEN_TALK  57
+#define ACTHOOK_HBG_VAR    5
+#define ACTHOOK_VARS       16
 
-// Pure part: inside [from, until) clear AttackA from every variant that has
+#define ACTHOOK_PAD_BASE   0x2000
+#define ACTHOOK_PAD_LT     0x2040
+#define ACTHOOK_PAD_RT     0x2041
+
+#define ACTHOOK_STRIP_ATTACK_A (1ull << ACTHOOK_ATTACK_A)
+#define ACTHOOK_STRIP_PAD_DRAW \
+    ((1ull << ACTHOOK_ATTACK_A) | (1ull << ACTHOOK_INTERACT) | (1ull << ACTHOOK_OPEN_TALK))
+
+// Mirror of ActHost in runtime/actions.h (checked by tests/test_act_hook.c).
+typedef struct ActHookHost {
+    void *user;
+    bool (*held)(void *user, int code);
+    int (*sw_sources)(void *user, int btn, int dev, int *codes, int max);
+    uint64_t sw_word;
+    uint64_t sw_script;
+    bool suppress;
+    bool dash_zr;
+    uint64_t frame;
+} ActHookHost;
+
+typedef void (*ActHookSampleCb)(const ActHookHost *host, uint64_t *hold,
+                                uint64_t *pulse, int nvars, uint64_t frame);
+
+// Pure part: inside [from, until) clear strip_mask from every variant that has
 // AttackX set.  Outside the window nothing is touched.  Returns how many
 // variants were changed.
+int acthook_filter_ex(uint64_t *hold, uint64_t *pulse, int nvars,
+                      uint64_t frame, uint64_t from, uint64_t until,
+                      uint64_t strip_mask);
 int acthook_filter(uint64_t *hold, uint64_t *pulse, int nvars,
                    uint64_t frame, uint64_t from, uint64_t until);
 
@@ -22,5 +55,7 @@ void acthook_remove(void);
 int acthook_installed(void);
 
 // Open / close the suppression window (frames of g_present_count).
+void acthook_window_ex(uint64_t from, uint64_t until, uint64_t strip_mask);
 void acthook_window(uint64_t from, uint64_t until);
 uint64_t acthook_suppressed_count(void);
+void acthook_set_sample_cb(ActHookSampleCb cb);
