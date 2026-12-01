@@ -3,6 +3,8 @@
 Monster Hunter Generations Ultimate 的 PC 移植版 **MHGURecomp 0.20.3** 上的重弩键鼠手感增强 mod，
 把《怪物猎人：崛起》的瞄准与射击手感搬进来。
 
+> 本 mod 仅因本人爱玩重弩而用 AI 制作，本人不懂代码。
+
 > 非官方 mod，与 Capcom / Nintendo 无关；不含任何游戏本体资源，只提供引擎模块（DLL）与配置。
 
 ## 功能
@@ -54,7 +56,9 @@ Monster Hunter Generations Ultimate 的 PC 移植版 **MHGURecomp 0.20.3** 上�
 
 A keyboard/mouse feel mod for Heavy Bowgun in the **MHGURecomp 0.20.3** PC port of
 Monster Hunter Generations Ultimate, bringing *Monster Hunter Rise*-style aiming.
-Unofficial; contains no game assets. See `package/README_EN.md` for details.
+Unofficial; contains no game assets.
+
+> This mod was made with AI simply because I love playing Heavy Bowgun — I don't write code myself. See `package/README_EN.md` for details.
 
 
 
