@@ -1,4 +1,4 @@
-# 崛起重弩手感mod（v1.1.0）
+# 崛起重弩手感mod（v1.1.2）
 
 为 `MHGURecomp 0.20.3` 移植版重弩（HBG）提供接近《怪物猎人：崛起》的键鼠与手柄操作手感，并内置手柄键位自定义菜单。
 
@@ -28,11 +28,18 @@
 | 收刀 | `X` | `pad_sheathe=X` |
 | 装填 | `Y` | `pad_reload=Y` |
 | 翻滚 | `A` | `pad_dodge=A` |
+| 蹲下（潜行） | `C` | 键鼠原生 |
 | 交互 / 确定 | `B` | `pad_interact=B` |
-| 奔跑 | `RB` 或 `L3`（按下左摇杆） | `pad_run=RB|L3` |
-| 慢走 | `LB` | `pad_walk=LB` |
-| 切换弹药（上 / 下） | 十字键 `上` / `下` | `pad_ammo_up=DPAD_UP` / `pad_ammo_down=DPAD_DOWN` |
-| 切换道具栏（左 / 右） | 十字键 `左` / `右` | `pad_item_left=DPAD_LEFT` / `pad_item_right=DPAD_RIGHT` |
+| **蹲射**（持枪） | `B` | `pad_crouch=B` |
+| **蹲下**（潜行） | `L3`（按下左摇杆） | `pad_sneak=L3` |
+| **锁定目标** | `R3`（按下右摇杆） | `pad_lock=R3` |
+| **功能键**（修饰键） | `LB` | `pad_func=LB` |
+| 奔跑 | `RB` | `pad_run=RB` |
+| 慢走 | 轻推左摇杆（原生模拟量） | 无（`pad_walk` 已移除） |
+| 切换弹药（上 / 下） | `功能键 + Y` / `功能键 + A` | `pad_ammo_up=FUNC+Y` / `pad_ammo_down=FUNC+A` |
+| 切换道具栏（左 / 右） | `功能键 + X` / `功能键 + B` | `pad_item_left=FUNC+X` / `pad_item_right=FUNC+B` |
+| 狩技 1 / 2 / 3 | `RB + X` / `RB + Y` / `RB + B` | `pad_art1=RB+X` / `pad_art2=RB+Y` / `pad_art3=RB+B` |
+| 十字键 | 原生镜头控制（游戏内需把十字键设为「视角」） | 不占用 |
 
 ---
 
@@ -45,7 +52,7 @@
    - 每个动作支持绑定 **1~2 个按键**（主键 + 副键）：点击按键按钮后直接按下手柄按键即可改绑（按 `Esc` 取消），也可以点左右 `<` `>` 步进切换或 `X` 清空副键。
    - 支持一键 **「恢复默认 / Reset Defaults」**，改完自动写入 `engine_modules\riseaim\rise_aim.ini` 并立即生效，无需重启游戏。
 2. **手动编辑配置文件（支持热加载）**：
-   - 打开 `<游戏目录>\engine_modules\riseaim\rise_aim.ini` 的 `[Gamepad]` 段直接编辑（如 `pad_run=RB|L3`），保存后切回游戏约 0.2 秒内自动热加载生效。
+   - 打开 `<游戏目录>\engine_modules\riseaim\rise_aim.ini` 的 `[Gamepad]` 段直接编辑（如 `pad_art1=RB+X`），保存后切回游戏约 0.2 秒内自动热加载生效。
    - 可用按键名：`A`、`B`、`X`、`Y`、`LB`、`RB`、`LT`、`RT`、`L3`、`R3`、`DPAD_UP`、`DPAD_DOWN`、`DPAD_LEFT`、`DPAD_RIGHT`、`None`（也兼容 `ZL/ZR/L1/R1/L2/R2/LStick/RStick` 等别名）。
 3. **冲突保护规则**：
    - 同一手柄按键不允许同时绑定两个动作；发生冲突时菜单与日志会明确报错（`CONFLICT`）并拒绝生效，保留上一份有效配置，不会静默覆盖。
@@ -62,7 +69,7 @@
 5. **蹲射（勇气重弩）中方向移动不再转动镜头，准星瞄准独立可控**。
 6. **蹲射选弹界面：滚轮翻动、左键确认、确认后可直接开火**。
 7. **空弹左键/手柄射击键直接装填（含瞄准态）**：弹匣打空后按射击键立即开始装填。
-8. **滚轮切弹药 / Ctrl+滚轮切道具栏（键鼠）** + **十字键上下切弹/左右切道具（手柄）**。
+8. **滚轮切弹药 / Ctrl+滚轮切道具栏（键鼠）** + **功能键 + Y/A 切弹药、功能键 + X/B 切道具（手柄）**。
 9. **进场满装填 + 切弹保留弹夹状态**：进入狩猎任务时背包内所有有库存弹种默认满弹夹，切弹按弹种各自保留弹夹余弹（0 库存保持 0，装填正常扣减背包）。
 10. **手柄崛起键位适配与内置自定义菜单（Xbox / Switch Pro）**：默认按崛起重弩手感，支持手柄直接拔枪/空弹装填、自定义 1~2 键与游戏内 Forge 独立菜单页，免装第三方驱动或映射软件。
 
@@ -80,7 +87,7 @@
    - 确保文件内包含单独一行 `riseaim`。
    - 若该文件不存在，请新建并在其中写入一行 `riseaim`；若里面已有其他模块名称，请另起一行追加 `riseaim`，**不要覆盖原有内容**。
 4. 启动游戏即可。可在游戏根目录 `log.txt` 中看到以下两行日志确认生效：
-   - `[riseaim] v1.1.0 ...`
+   - `[riseaim] v1.1.2 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---
@@ -107,7 +114,7 @@
 1. `<游戏目录>\engine_modules\riseaim\` 目录下同时存在 `riseaim.dll` 和 `rise_aim.ini`。
 2. `<游戏目录>\engine_modules\enabled.txt` 中已有单独一行 `riseaim`。
 3. 检查 `<游戏目录>\engine_modules\riseaim\rise_aim.ini` 中 `Enabled=1` 且 `ProbeOnly=0`。
-4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.0` 与 `[engine modules] riseaim: loaded`。
+4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.2` 与 `[engine modules] riseaim: loaded`。
 
 **Q：会和 `GUWheelCursor` 或其他 Forge/romfs mod 冲突吗？**
 不会。本模组通过引擎模块目录独立加载，不占用或覆盖 Forge mod 文件，可与 `GUWheelCursor` 等共存。

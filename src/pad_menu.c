@@ -10,6 +10,8 @@
 extern void riseaim_log(const char *fmt, ...);
 
 /* Verified offsets from MHGURecomp/third_party/cimgui/cimgui.h */
+#define IMGUI_WINDOW_POS_OFFSET       0x28u
+#define IMGUI_WINDOW_SIZE_OFFSET      0x30u
 #define IMGUI_WINDOW_ACTIVE_OFFSET    204u
 #define IMGUI_VIEWPORT_WORKPOS_OFFSET 32u
 #define IMGUI_VIEWPORT_WORKSZ_OFFSET  40u
@@ -17,11 +19,14 @@ extern void riseaim_log(const char *fmt, ...);
 #define IMGUI_COND_APPEARING          (1 << 3)
 #define IMGUI_COND_ALWAYS             (1 << 0)
 #define IMGUI_WIN_NOCOLLAPSE       (1 << 5)
+#define IMGUI_TREENODE_DEFAULT_OPEN (1 << 5)
 #define IMGUI_TBL_ROW_BG           (1 << 6)
 #define IMGUI_TBL_BORDERS_INNER_H  (1 << 7)
 #define IMGUI_COL_WIDTH_STRETCH    (1 << 3)
 #define IMGUI_COL_WIDTH_FIXED      (1 << 4)
 #define IMGUI_KEY_ESCAPE           526
+#define IMGUI_STYLEVAR_FRAME_PAD   11
+#define IMGUI_STYLEVAR_CELL_PAD    17
 
 #define FORGE_IMGUI_RENDER      1
 #define FORGE_IMGUI_FREE_RENDER 2
@@ -54,7 +59,13 @@ typedef bool  (*fn_igTableSetColumnIndex)(int col);
 typedef void  (*fn_igAlignTextToFramePadding)(void);
 typedef bool  (*fn_igIsKeyPressed_Bool)(int key, bool repeat);
 typedef void *(*fn_igFindWindowByName)(const char *name);
+typedef void *(*fn_igGetCurrentWindow)(void);
+typedef void  (*fn_igBringWindowToFocusFront)(void *window);
+typedef void  (*fn_igBringWindowToDisplayFront)(void *window);
+typedef bool  (*fn_igCollapsingHeader_TreeNodeFlags)(const char *label, int flags);
 typedef void *(*fn_igGetMainViewport)(void);
+typedef void  (*fn_igPushStyleVar_Vec2)(int idx, PadImVec2 val);
+typedef void  (*fn_igPopStyleVar)(int count);
 
 static fn_igBegin p_igBegin;
 static fn_igEnd p_igEnd;
@@ -81,7 +92,13 @@ static fn_igTableSetColumnIndex p_igTableSetColumnIndex;
 static fn_igAlignTextToFramePadding p_igAlignTextToFramePadding;
 static fn_igIsKeyPressed_Bool p_igIsKeyPressed;
 static fn_igFindWindowByName p_igFindWindowByName;
+static fn_igGetCurrentWindow p_igGetCurrentWindow;
+static fn_igBringWindowToFocusFront p_igBringWindowToFocusFront;
+static fn_igBringWindowToDisplayFront p_igBringWindowToDisplayFront;
+static fn_igCollapsingHeader_TreeNodeFlags p_igCollapsingHeader;
 static fn_igGetMainViewport p_igGetMainViewport;
+static fn_igPushStyleVar_Vec2 p_igPushStyleVar_Vec2;
+static fn_igPopStyleVar p_igPopStyleVar;
 
 typedef void (*fn_forge_imgui_run)(void *cpu, int kind);
 typedef int  (*fn_forge_plugin_titles)(const char **out, int max);
@@ -101,12 +118,22 @@ static SRWLOCK g_cap_lock = SRWLOCK_INIT;
 static volatile LONG g_cap_active;
 static int g_cap_action = -1;
 static int g_cap_slot = 0;
+static int g_cap_first_btn = 0;
 static int g_cap_has_pending = 0;
 static int g_cap_pending_btn = 0;
+static int g_cap_pending_mod = 0;
 
 static bool g_win_open = true;
 static int g_prev_forge_active = 0;
 static int g_focus_req = 0;
+static int g_open_logged = 0;
+static int g_has_cur_pos = 0;
+static int g_cur_pos_x = 0;
+static int g_cur_pos_y = 0;
+static int g_last_saved_x = 0;
+static int g_last_saved_y = 0;
+static int g_has_saved_pos = 0;
+static uint64_t g_last_pos_save_ms = 0;
 static char g_ui_msg[256];
 static int g_ui_msg_err = 0;
 
@@ -114,13 +141,85 @@ int pad_menu_is_capturing(void) {
     return InterlockedCompareExchange(&g_cap_active, 0, 0) != 0;
 }
 
+static int first_bit_btn(unsigned int mask, int exclude_btn) {
+    for (int b = 1; b < PAD_BTN_PHYS_COUNT; b++) {
+        if (b == exclude_btn) continue;
+        if ((mask >> b) & 1u) return b;
+    }
+    return 0;
+}
+
+static int resolve_capture_mod(int held_btn) {
+    PadConfig cfg;
+    pad_config_get(&cfg);
+    if (held_btn == (int)cfg.keys[PAD_ACT_FUNC][0] ||
+        (cfg.keys[PAD_ACT_FUNC][1] != PAD_BTN_NONE && held_btn == (int)cfg.keys[PAD_ACT_FUNC][1])) {
+        return PAD_BTN_FUNC;
+    }
+    return held_btn;
+}
+
 void pad_menu_feed_capture(int pad_btn) {
-    if (pad_btn <= PAD_BTN_NONE || pad_btn >= PAD_BTN_COUNT) return;
+    if (pad_btn <= PAD_BTN_NONE || pad_btn >= PAD_BTN_PHYS_COUNT) return;
     AcquireSRWLockExclusive(&g_cap_lock);
     if (InterlockedCompareExchange(&g_cap_active, 0, 0)) {
         g_cap_pending_btn = pad_btn;
+        g_cap_pending_mod = 0;
+        g_cap_first_btn = 0;
         g_cap_has_pending = 1;
         InterlockedExchange(&g_cap_active, 0);
+    }
+    ReleaseSRWLockExclusive(&g_cap_lock);
+}
+
+void pad_menu_feed_capture_mask(unsigned int raw_mask, unsigned int cap_edges) {
+    AcquireSRWLockExclusive(&g_cap_lock);
+    if (!InterlockedCompareExchange(&g_cap_active, 0, 0)) {
+        ReleaseSRWLockExclusive(&g_cap_lock);
+        return;
+    }
+    if (g_cap_action == PAD_ACT_FUNC) {
+        int b = first_bit_btn(cap_edges, 0);
+        if (b) {
+            g_cap_pending_btn = b;
+            g_cap_pending_mod = 0;
+            g_cap_first_btn = 0;
+            g_cap_has_pending = 1;
+            InterlockedExchange(&g_cap_active, 0);
+        }
+        ReleaseSRWLockExclusive(&g_cap_lock);
+        return;
+    }
+
+    if (g_cap_first_btn == 0) {
+        int b = first_bit_btn(cap_edges, 0);
+        if (b) {
+            int other = first_bit_btn(raw_mask, b);
+            if (other) {
+                g_cap_pending_btn = b;
+                g_cap_pending_mod = resolve_capture_mod(other);
+                g_cap_first_btn = 0;
+                g_cap_has_pending = 1;
+                InterlockedExchange(&g_cap_active, 0);
+            } else {
+                g_cap_first_btn = b;
+            }
+        }
+    } else {
+        int b2 = first_bit_btn(cap_edges, g_cap_first_btn);
+        if (b2 && ((raw_mask >> g_cap_first_btn) & 1u)) {
+            g_cap_pending_btn = b2;
+            g_cap_pending_mod = resolve_capture_mod(g_cap_first_btn);
+            g_cap_first_btn = 0;
+            g_cap_has_pending = 1;
+            InterlockedExchange(&g_cap_active, 0);
+        } else if (((raw_mask >> g_cap_first_btn) & 1u) == 0u) {
+            g_cap_pending_btn = g_cap_first_btn;
+            g_cap_pending_mod = 0;
+            g_cap_first_btn = 0;
+            g_cap_has_pending = 1;
+            InterlockedExchange(&g_cap_active, 0);
+        }
     }
     ReleaseSRWLockExclusive(&g_cap_lock);
 }
@@ -129,8 +228,10 @@ static void start_capture(int act, int slot) {
     AcquireSRWLockExclusive(&g_cap_lock);
     g_cap_action = act;
     g_cap_slot = slot;
+    g_cap_first_btn = 0;
     g_cap_has_pending = 0;
     g_cap_pending_btn = 0;
+    g_cap_pending_mod = 0;
     InterlockedExchange(&g_cap_active, 1);
     ReleaseSRWLockExclusive(&g_cap_lock);
 }
@@ -138,29 +239,37 @@ static void start_capture(int act, int slot) {
 static void cancel_capture(void) {
     AcquireSRWLockExclusive(&g_cap_lock);
     g_cap_action = -1;
+    g_cap_first_btn = 0;
     g_cap_has_pending = 0;
+    g_cap_pending_mod = 0;
     InterlockedExchange(&g_cap_active, 0);
     ReleaseSRWLockExclusive(&g_cap_lock);
 }
 
 static void process_pending_capture(void) {
-    int has = 0, act = -1, slot = 0, btn = 0;
+    int has = 0, act = -1, slot = 0, btn = 0, mod = 0;
     AcquireSRWLockExclusive(&g_cap_lock);
     if (g_cap_has_pending) {
         has = 1;
         act = g_cap_action;
         slot = g_cap_slot;
         btn = g_cap_pending_btn;
+        mod = g_cap_pending_mod;
         g_cap_has_pending = 0;
         g_cap_action = -1;
+        g_cap_first_btn = 0;
     }
     ReleaseSRWLockExclusive(&g_cap_lock);
 
     if (has && act >= 0 && act < PAD_ACT_COUNT) {
         char err[256] = "";
-        if (pad_config_set_slot((PadAction)act, slot, (PadButton)btn, err, sizeof err)) {
+        if (pad_config_set_slot_combo((PadAction)act, slot, (PadButton)btn, (PadButton)mod, err, sizeof err)) {
+            PadConfig tmp;
+            pad_config_get(&tmp);
+            char vdesc[48];
+            pad_config_format_slot_ui(&tmp, (PadAction)act, slot, vdesc, sizeof vdesc);
             snprintf(g_ui_msg, sizeof g_ui_msg, "已保存 / Saved: %s -> %s",
-                     pad_action_ini_key((PadAction)act), pad_button_name((PadButton)btn));
+                     pad_action_ini_key((PadAction)act), vdesc);
             g_ui_msg_err = 0;
         } else {
             snprintf(g_ui_msg, sizeof g_ui_msg, "%s", err[0] ? err : "按键冲突 / Conflict");
@@ -174,6 +283,12 @@ static int button_used_elsewhere(const PadConfig *cfg, PadAction self_act, int s
     for (int a = 0; a < PAD_ACT_COUNT; a++) {
         for (int s = 0; s < 2; s++) {
             if ((int)a == (int)self_act && s == self_slot) continue;
+            if (cfg->combo[a][s] != PAD_BTN_NONE) continue;
+            if (b == PAD_BTN_B &&
+                ((self_act == PAD_ACT_CROUCH && a == PAD_ACT_INTERACT) ||
+                 (self_act == PAD_ACT_INTERACT && a == PAD_ACT_CROUCH))) {
+                continue;
+            }
             if (cfg->keys[a][s] == b) return 1;
         }
     }
@@ -182,7 +297,7 @@ static int button_used_elsewhere(const PadConfig *cfg, PadAction self_act, int s
 
 static PadButton next_free_button(const PadConfig *cfg, PadAction act, int slot, int dir) {
     int cur = (int)cfg->keys[act][slot];
-    int total = PAD_BTN_COUNT; /* 0..14 */
+    int total = PAD_BTN_PHYS_COUNT; /* 0..14 */
     for (int step = 1; step < total; step++) {
         int cand = (cur + dir * step) % total;
         if (cand < 0) cand += total;
@@ -208,8 +323,9 @@ static void step_slot(const PadConfig *cfg, PadAction act, int slot, int dir) {
     }
 }
 
-static float current_ui_scale(float *out_work_x, float *out_work_y) {
-    float wx = 0.0f, wy = 0.0f, wh = 720.0f;
+static float current_ui_scale_ex(float *out_work_x, float *out_work_y,
+                                 float *out_work_w, float *out_work_h) {
+    float wx = 0.0f, wy = 0.0f, ww = 1280.0f, wh = 720.0f;
     if (p_igGetMainViewport) {
         const unsigned char *vp = (const unsigned char *)p_igGetMainViewport();
         if (vp) {
@@ -218,42 +334,19 @@ static float current_ui_scale(float *out_work_x, float *out_work_y) {
             memcpy(&wsz, vp + IMGUI_VIEWPORT_WORKSZ_OFFSET, sizeof wsz);
             wx = wpos.x;
             wy = wpos.y;
+            if (wsz.x > 200.0f) ww = wsz.x;
             if (wsz.y > 100.0f) wh = wsz.y;
         }
     }
     if (out_work_x) *out_work_x = wx;
     if (out_work_y) *out_work_y = wy;
+    if (out_work_w) *out_work_w = ww;
+    if (out_work_h) *out_work_h = wh;
     float s = wh / 720.0f;
     return s > 1.0f ? s : 1.0f;
 }
 
-static void draw_gamepad_window(void) {
-    process_pending_capture();
-
-    if (InterlockedCompareExchange(&g_cap_active, 0, 0) &&
-        p_igIsKeyPressed && p_igIsKeyPressed(IMGUI_KEY_ESCAPE, false)) {
-        cancel_capture();
-        snprintf(g_ui_msg, sizeof g_ui_msg, "已取消改键 / Cancelled");
-        g_ui_msg_err = 0;
-    }
-
-    float wx = 0.0f, wy = 0.0f;
-    float sc = current_ui_scale(&wx, &wy);
-    PadImVec2 pos = {wx + 480.0f * sc, wy + 40.0f * sc};
-    PadImVec2 piv = {0.0f, 0.0f};
-    PadImVec2 size = {740.0f * sc, 620.0f * sc};
-    p_igSetNextWindowPos(pos, IMGUI_COND_APPEARING, piv);
-    p_igSetNextWindowSize(size, IMGUI_COND_APPEARING);
-    if (g_focus_req) {
-        p_igSetNextWindowFocus();
-        g_focus_req = 0;
-    }
-
-    if (!p_igBegin("Rise Aim - 手柄设置 (Rise HBG)", &g_win_open, IMGUI_WIN_NOCOLLAPSE)) {
-        p_igEnd();
-        return;
-    }
-
+static void draw_gamepad_contents(float sc, const char *table_id) {
     PadConfig cfg;
     pad_config_get(&cfg);
 
@@ -263,13 +356,18 @@ static void draw_gamepad_window(void) {
     PadImVec4 col_err   = {1.00f, 0.38f, 0.38f, 1.0f};
     PadImVec4 col_dim   = {0.72f, 0.78f, 0.86f, 1.0f};
 
-    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.0 · 手柄自定义键位");
-    p_igTextColored(col_dim, "配置文件: engine_modules/riseaim/rise_aim.ini [Gamepad] (即时生效 · 键鼠不受影响)");
+    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.2 · 手柄自定义键位");
+    p_igTextColored(col_dim, "配置文件: engine_modules/riseaim/rise_aim.ini [Gamepad] (即时生效 · 仅任务内持重弩时生效 · 键鼠不受影响)");
     p_igSeparator();
 
     if (InterlockedCompareExchange(&g_cap_active, 0, 0)) {
-        p_igTextColored(col_warn, "请按手柄按键以绑定 [%s] 槽位 %d ... (按 Esc 取消)",
-                        pad_action_label((PadAction)g_cap_action), g_cap_slot + 1);
+        if (g_cap_action != PAD_ACT_FUNC) {
+            p_igTextColored(col_warn, "请按手柄按键绑定 [%s] 槽位 %d（支持单键或组合键，如按住 LB/RB 再按 X/Y/A/B）... (Esc 取消)",
+                            pad_action_label((PadAction)g_cap_action), g_cap_slot + 1);
+        } else {
+            p_igTextColored(col_warn, "请按手柄按键以绑定 [%s] 槽位 %d（单个修饰键）... (按 Esc 取消)",
+                            pad_action_label((PadAction)g_cap_action), g_cap_slot + 1);
+        }
     } else if (cfg.has_conflict || cfg.has_error || cfg.status_is_err) {
         p_igTextColored(col_err, "状态: %s", cfg.status_msg[0] ? cfg.status_msg : "配置错误");
     } else if (g_ui_msg[0]) {
@@ -280,13 +378,20 @@ static void draw_gamepad_window(void) {
         p_igTextColored(col_ok, "状态: 已就绪 (默认崛起重弩手感)");
     }
 
-    p_igSpacing();
     PadImVec2 tbl_sz = {0.0f, 0.0f};
     int tbl_flags = IMGUI_TBL_BORDERS_INNER_H | IMGUI_TBL_ROW_BG;
-    if (p_igBeginTable("pad_binds_tbl", 3, tbl_flags, tbl_sz, 0.0f)) {
+    int pushed_vars = 0;
+    if (p_igPushStyleVar_Vec2 && p_igPopStyleVar) {
+        PadImVec2 cpad = {4.0f * sc, 2.0f * sc};
+        PadImVec2 fpad = {4.0f * sc, 2.0f * sc};
+        p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_CELL_PAD, cpad);
+        p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_FRAME_PAD, fpad);
+        pushed_vars = 2;
+    }
+    if (p_igBeginTable(table_id, 3, tbl_flags, tbl_sz, 0.0f)) {
         p_igTableSetupColumn("动作 / Action", IMGUI_COL_WIDTH_STRETCH, 0.0f, 0);
-        p_igTableSetupColumn("主键 / Key 1", IMGUI_COL_WIDTH_FIXED, 195.0f * sc, 0);
-        p_igTableSetupColumn("副键 / Key 2", IMGUI_COL_WIDTH_FIXED, 230.0f * sc, 0);
+        p_igTableSetupColumn("主键 / Key 1", IMGUI_COL_WIDTH_FIXED, 238.0f * sc, 0);
+        p_igTableSetupColumn("副键 / Key 2", IMGUI_COL_WIDTH_FIXED, 272.0f * sc, 0);
         p_igTableHeadersRow();
 
         for (int a = 0; a < PAD_ACT_COUNT; a++) {
@@ -302,9 +407,10 @@ static void draw_gamepad_window(void) {
             if (p_igSmallButton("<##p0")) step_slot(&cfg, (PadAction)a, 0, -1);
             p_igSameLine(0.0f, 4.0f * sc);
             int cap0 = (InterlockedCompareExchange(&g_cap_active, 0, 0) && g_cap_action == a && g_cap_slot == 0);
-            char lbl0[48];
-            snprintf(lbl0, sizeof lbl0, "%s##b0", cap0 ? "等待按键..." : pad_button_name(cfg.keys[a][0]));
-            PadImVec2 bsz0 = {96.0f * sc, 0.0f};
+            char s0[48], lbl0[80];
+            pad_config_format_slot_ui(&cfg, (PadAction)a, 0, s0, sizeof s0);
+            snprintf(lbl0, sizeof lbl0, "%s##b0", cap0 ? "等待按键..." : s0);
+            PadImVec2 bsz0 = {140.0f * sc, 0.0f};
             if (p_igButton(lbl0, bsz0)) start_capture(a, 0);
             p_igSameLine(0.0f, 4.0f * sc);
             if (p_igSmallButton(">##n0")) step_slot(&cfg, (PadAction)a, 0, 1);
@@ -314,9 +420,10 @@ static void draw_gamepad_window(void) {
             if (p_igSmallButton("<##p1")) step_slot(&cfg, (PadAction)a, 1, -1);
             p_igSameLine(0.0f, 4.0f * sc);
             int cap1 = (InterlockedCompareExchange(&g_cap_active, 0, 0) && g_cap_action == a && g_cap_slot == 1);
-            char lbl1[48];
-            snprintf(lbl1, sizeof lbl1, "%s##b1", cap1 ? "等待按键..." : pad_button_name(cfg.keys[a][1]));
-            PadImVec2 bsz1 = {96.0f * sc, 0.0f};
+            char s1[48], lbl1[80];
+            pad_config_format_slot_ui(&cfg, (PadAction)a, 1, s1, sizeof s1);
+            snprintf(lbl1, sizeof lbl1, "%s##b1", cap1 ? "等待按键..." : s1);
+            PadImVec2 bsz1 = {140.0f * sc, 0.0f};
             if (p_igButton(lbl1, bsz1)) start_capture(a, 1);
             p_igSameLine(0.0f, 4.0f * sc);
             if (p_igSmallButton(">##n1")) step_slot(&cfg, (PadAction)a, 1, 1);
@@ -333,15 +440,17 @@ static void draw_gamepad_window(void) {
         }
         p_igEndTable();
     }
+    if (pushed_vars && p_igPopStyleVar) {
+        p_igPopStyleVar(pushed_vars);
+    }
 
-    p_igSpacing();
     p_igSeparator();
     PadImVec2 btn_reset = {180.0f * sc, 0.0f};
     if (p_igButton("恢复默认 / Reset Defaults", btn_reset)) {
         cancel_capture();
         char err[256] = "";
         pad_config_reset_defaults(err, sizeof err);
-        snprintf(g_ui_msg, sizeof g_ui_msg, "已恢复默认崛起键位 (RT射击/LT瞄准)");
+        snprintf(g_ui_msg, sizeof g_ui_msg, "已恢复默认崛起键位 (L3蹲下/B蹲射/R3锁定/LB功能键/RB+XYB狩技)");
         g_ui_msg_err = 0;
     }
     p_igSameLine(0.0f, 12.0f * sc);
@@ -356,7 +465,96 @@ static void draw_gamepad_window(void) {
             g_ui_msg_err = 1;
         }
     }
+}
 
+static void maybe_save_window_pos(int force) {
+    if (!g_has_cur_pos) return;
+    if (g_has_saved_pos && g_cur_pos_x == g_last_saved_x && g_cur_pos_y == g_last_saved_y) return;
+    uint64_t now = GetTickCount64();
+    if (!force && g_last_pos_save_ms && now - g_last_pos_save_ms < 300ull) return;
+    if (pad_config_set_menu_pos(g_cur_pos_x, g_cur_pos_y, NULL, 0)) {
+        g_last_saved_x = g_cur_pos_x;
+        g_last_saved_y = g_cur_pos_y;
+        g_has_saved_pos = 1;
+        g_last_pos_save_ms = now;
+    }
+}
+
+static void draw_gamepad_window(void) {
+    PadConfig cfg;
+    pad_config_get(&cfg);
+
+    float wx = 0.0f, wy = 0.0f, ww = 1280.0f, wh = 720.0f;
+    float sc = current_ui_scale_ex(&wx, &wy, &ww, &wh);
+    float win_w = 800.0f * sc;
+    float win_h = 700.0f * sc;
+    if (win_w > ww - 16.0f) win_w = ww - 16.0f;
+    if (win_h > wh - 16.0f) win_h = wh - 16.0f;
+
+    PadImVec2 pos = {wx + 60.0f * sc, wy + 10.0f * sc};
+    if (cfg.has_menu_pos) {
+        pos.x = (float)cfg.menu_pos_x;
+        pos.y = (float)cfg.menu_pos_y;
+        g_last_saved_x = cfg.menu_pos_x;
+        g_last_saved_y = cfg.menu_pos_y;
+        g_has_saved_pos = 1;
+    } else if (p_igFindWindowByName) {
+        const unsigned char *fw = (const unsigned char *)p_igFindWindowByName("forge");
+        if (fw) {
+            PadImVec2 fpos, fsz;
+            memcpy(&fpos, fw + IMGUI_WINDOW_POS_OFFSET, sizeof fpos);
+            memcpy(&fsz, fw + IMGUI_WINDOW_SIZE_OFFSET, sizeof fsz);
+            float cand_x = fpos.x + fsz.x + 20.0f * sc;
+            if (cand_x + win_w <= wx + ww - 8.0f) {
+                pos.x = cand_x;
+                pos.y = fpos.y;
+            }
+        }
+    }
+
+    if (pos.x < wx) pos.x = wx;
+    if (pos.y < wy) pos.y = wy;
+    if (pos.x + win_w > wx + ww) pos.x = wx + ww - win_w;
+    if (pos.y + win_h > wy + wh) pos.y = wy + wh - win_h;
+    if (pos.x < wx) pos.x = wx;
+    if (pos.y < wy) pos.y = wy;
+
+    PadImVec2 piv = {0.0f, 0.0f};
+    PadImVec2 size = {win_w, win_h};
+    p_igSetNextWindowPos(pos, IMGUI_COND_APPEARING, piv);
+    p_igSetNextWindowSize(size, IMGUI_COND_APPEARING);
+    if (g_focus_req > 0) {
+        p_igSetNextWindowFocus();
+    }
+
+    if (!p_igBegin("Rise Aim - 手柄设置 (Rise HBG)", &g_win_open, IMGUI_WIN_NOCOLLAPSE)) {
+        p_igEnd();
+        return;
+    }
+
+    if (p_igGetCurrentWindow) {
+        void *w = p_igGetCurrentWindow();
+        if (w) {
+            if (g_focus_req > 0) {
+                if (p_igBringWindowToDisplayFront) p_igBringWindowToDisplayFront(w);
+                if (p_igBringWindowToFocusFront) p_igBringWindowToFocusFront(w);
+            }
+            PadImVec2 cur_p;
+            memcpy(&cur_p, (const unsigned char *)w + IMGUI_WINDOW_POS_OFFSET, sizeof cur_p);
+            g_cur_pos_x = (int)(cur_p.x + (cur_p.x >= 0.0f ? 0.5f : -0.5f));
+            g_cur_pos_y = (int)(cur_p.y + (cur_p.y >= 0.0f ? 0.5f : -0.5f));
+            g_has_cur_pos = 1;
+            if (!g_open_logged) {
+                g_open_logged = 1;
+                riseaim_log("[riseaim/padmenu] visible pos=(%d,%d) size=(%d,%d) focus_front=%d\n",
+                            g_cur_pos_x, g_cur_pos_y, (int)win_w, (int)win_h, g_focus_req > 0 ? 1 : 0);
+            }
+            maybe_save_window_pos(0);
+        }
+    }
+    if (g_focus_req > 0) g_focus_req--;
+
+    draw_gamepad_contents(sc, "pad_binds_tbl");
     p_igEnd();
 }
 
@@ -364,13 +562,33 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
     if (g_fir_tramp) g_fir_tramp(cpu, kind);
     if (!InterlockedCompareExchange(&g_menu_enabled, 0, 0)) return;
 
+    if (kind == FORGE_IMGUI_RENDER || kind == FORGE_IMGUI_FREE_RENDER) {
+        process_pending_capture();
+        if (InterlockedCompareExchange(&g_cap_active, 0, 0) &&
+            p_igIsKeyPressed && p_igIsKeyPressed(IMGUI_KEY_ESCAPE, false)) {
+            cancel_capture();
+            snprintf(g_ui_msg, sizeof g_ui_msg, "已取消改键 / Cancelled");
+            g_ui_msg_err = 0;
+        }
+    }
+
     if (kind == FORGE_IMGUI_RENDER) {
-        p_igText("Rise Aim v1.1.0 - 重弩手柄键位设置");
-        p_igSameLine(0.0f, 10.0f);
-        PadImVec2 bsz = {180.0f, 0.0f};
-        if (p_igButton("打开手柄设置页 / Open", bsz)) {
-            g_win_open = true;
-            g_focus_req = 1;
+        float sc = current_ui_scale_ex(NULL, NULL, NULL, NULL);
+        bool open = true;
+        if (p_igCollapsingHeader) {
+            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.2)", IMGUI_TREENODE_DEFAULT_OPEN);
+        } else {
+            p_igText("Rise Aim v1.1.2 - 重弩手柄键位设置");
+        }
+        if (open) {
+            PadImVec2 bsz = {200.0f * sc, 0.0f};
+            if (p_igButton("打开独立悬浮窗 / Open Window", bsz)) {
+                g_win_open = true;
+                g_focus_req = 2;
+                g_open_logged = 0;
+            }
+            p_igSpacing();
+            draw_gamepad_contents(sc, "pad_binds_embedded");
         }
         return;
     }
@@ -380,9 +598,11 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
         int forge_active = (fw && *(const uint8_t *)(fw + IMGUI_WINDOW_ACTIVE_OFFSET) != 0) ? 1 : 0;
         if (forge_active && !g_prev_forge_active) {
             g_win_open = true;
-            g_focus_req = 1;
+            g_focus_req = 2;
+            g_open_logged = 0;
         }
         if (!forge_active && g_prev_forge_active) {
+            maybe_save_window_pos(1);
             cancel_capture();
         }
         g_prev_forge_active = forge_active;
@@ -396,7 +616,7 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
 static int hooked_forge_plugin_titles(const char **out, int max) {
     int n = g_fpt_tramp ? g_fpt_tramp(out, max) : 0;
     if (InterlockedCompareExchange(&g_menu_enabled, 0, 0) && out && n >= 0 && n < max) {
-        out[n++] = "Rise Aim - HBG Gamepad Keybinds (v1.1.0)";
+        out[n++] = "riseaim - 崛起重弩手感 v1.1.2  (手柄设置 → 左侧 Plugin UI)";
     }
     return n;
 }
@@ -460,7 +680,13 @@ static int resolve_cimgui_symbols(HMODULE exe) {
     p_igAlignTextToFramePadding = (fn_igAlignTextToFramePadding)GetProcAddress(exe, "igAlignTextToFramePadding");
     p_igIsKeyPressed = (fn_igIsKeyPressed_Bool)GetProcAddress(exe, "igIsKeyPressed_Bool");
     p_igFindWindowByName = (fn_igFindWindowByName)GetProcAddress(exe, "igFindWindowByName");
+    p_igGetCurrentWindow = (fn_igGetCurrentWindow)GetProcAddress(exe, "igGetCurrentWindow");
+    p_igBringWindowToFocusFront = (fn_igBringWindowToFocusFront)GetProcAddress(exe, "igBringWindowToFocusFront");
+    p_igBringWindowToDisplayFront = (fn_igBringWindowToDisplayFront)GetProcAddress(exe, "igBringWindowToDisplayFront");
+    p_igCollapsingHeader = (fn_igCollapsingHeader_TreeNodeFlags)GetProcAddress(exe, "igCollapsingHeader_TreeNodeFlags");
     p_igGetMainViewport = (fn_igGetMainViewport)GetProcAddress(exe, "igGetMainViewport");
+    p_igPushStyleVar_Vec2 = (fn_igPushStyleVar_Vec2)GetProcAddress(exe, "igPushStyleVar_Vec2");
+    p_igPopStyleVar = (fn_igPopStyleVar)GetProcAddress(exe, "igPopStyleVar");
 
     return p_igBegin && p_igEnd && p_igSetNextWindowPos && p_igSetNextWindowSize &&
            p_igSetNextWindowFocus && p_igText && p_igTextColored && p_igSeparator &&

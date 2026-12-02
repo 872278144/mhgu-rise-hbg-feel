@@ -29,6 +29,9 @@
 #define ACTHOOK_CROUCH        31
 #define ACTHOOK_TOWN_INTERACT 38
 #define ACTHOOK_TOWN_CANCEL   39
+#define ACTHOOK_ART1          54
+#define ACTHOOK_ART2          55
+#define ACTHOOK_ART3          56
 #define ACTHOOK_OPEN_TALK     57
 #define ACTHOOK_HBG_VAR       5
 #define ACTHOOK_VARS          16
