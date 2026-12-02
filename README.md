@@ -1,4 +1,4 @@
-# 崛起重弩手感mod（v1.1.2）
+# 崛起重弩手感mod（v1.1.3）
 
 为 `MHGURecomp 0.20.3` 移植版重弩（HBG）提供接近《怪物猎人：崛起》的键鼠与手柄操作手感，并内置手柄键位自定义菜单。
 
@@ -40,6 +40,15 @@
 | 切换道具栏（左 / 右） | `功能键 + X` / `功能键 + B` | `pad_item_left=FUNC+X` / `pad_item_right=FUNC+B` |
 | 狩技 1 / 2 / 3 | `RB + X` / `RB + Y` / `RB + B` | `pad_art1=RB+X` / `pad_art2=RB+Y` / `pad_art3=RB+B` |
 | 十字键 | 原生镜头控制（游戏内需把十字键设为「视角」） | 不占用 |
+
+### 3. 兼容性与接管规则（v1.1.3）
+
+- **支持 MHGURecomp 0.20.3 ~ 0.21.1**：游戏函数地址改为运行时签名解析（日志 `[riseaim/sym] port=… exports_ok=1`），未知版本会尝试扫描并记录结果。
+- **无视游戏「操作类型」**：装了本 mod 后，任务内一律按下面的表来，不再受选项第三页「操作类型 1/2/3」影响。日志 `[riseaim/own] taken=14 native_kept=chat(ZR),dpad(arts),pluskey,lrkey`。
+- **mod 接管的 14 项**：瞄准 / 射击 / 收刀 / 装填 / 翻滚 / 交互·确定 / 蹲射 / 蹲下 / 锁定 / 功能键组合（弹药·道具）/ 狩技 1-3 / 奔跑。
+- **保留游戏原生**：聊天（ZR）、方向键（按游戏设定：类型3=视角，类型1=狩技）、`+键`、`L/R 键`。
+- **只在任务内持重弩时生效**：城镇 / 集会所 / 菜单 / 聊天输入状态下，mod 一个键都不拦（日志 `[riseaim/own] gated ctx=TOWN taken=0`）。
+- **组合键与单键不冲突**：`LB+A` 与单按 `A` 可以共存（v1.1.2 曾误判，v1.1.3 已修）。
 
 ---
 
@@ -87,7 +96,7 @@
    - 确保文件内包含单独一行 `riseaim`。
    - 若该文件不存在，请新建并在其中写入一行 `riseaim`；若里面已有其他模块名称，请另起一行追加 `riseaim`，**不要覆盖原有内容**。
 4. 启动游戏即可。可在游戏根目录 `log.txt` 中看到以下两行日志确认生效：
-   - `[riseaim] v1.1.2 ...`
+   - `[riseaim] v1.1.3 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---
@@ -114,7 +123,7 @@
 1. `<游戏目录>\engine_modules\riseaim\` 目录下同时存在 `riseaim.dll` 和 `rise_aim.ini`。
 2. `<游戏目录>\engine_modules\enabled.txt` 中已有单独一行 `riseaim`。
 3. 检查 `<游戏目录>\engine_modules\riseaim\rise_aim.ini` 中 `Enabled=1` 且 `ProbeOnly=0`。
-4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.2` 与 `[engine modules] riseaim: loaded`。
+4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.3` 与 `[engine modules] riseaim: loaded`。
 
 **Q：会和 `GUWheelCursor` 或其他 Forge/romfs mod 冲突吗？**
 不会。本模组通过引擎模块目录独立加载，不占用或覆盖 Forge mod 文件，可与 `GUWheelCursor` 等共存。

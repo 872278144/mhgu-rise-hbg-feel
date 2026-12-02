@@ -1,5 +1,6 @@
 #include "pad_menu.h"
 #include "pad_config.h"
+#include "sym_resolve.h"
 
 #include <windows.h>
 #include <stdbool.h>
@@ -104,14 +105,10 @@ typedef void (*fn_forge_imgui_run)(void *cpu, int kind);
 typedef int  (*fn_forge_plugin_titles)(const char **out, int max);
 
 static fn_forge_imgui_run g_fir_tramp;
-static unsigned char *g_fir_target;
-static unsigned char g_fir_saved[16];
-static volatile LONG g_fir_installed;
+static SymX64Detour g_fir_detour;
 
 static fn_forge_plugin_titles g_fpt_tramp;
-static unsigned char *g_fpt_target;
-static unsigned char g_fpt_saved[16];
-static volatile LONG g_fpt_installed;
+static SymX64Detour g_fpt_detour;
 
 static volatile LONG g_menu_enabled;
 static SRWLOCK g_cap_lock = SRWLOCK_INIT;
@@ -130,12 +127,36 @@ static int g_open_logged = 0;
 static int g_has_cur_pos = 0;
 static int g_cur_pos_x = 0;
 static int g_cur_pos_y = 0;
+static int g_has_spawn_pos = 0;
+static int g_spawn_pos_x = 0;
+static int g_spawn_pos_y = 0;
 static int g_last_saved_x = 0;
 static int g_last_saved_y = 0;
 static int g_has_saved_pos = 0;
 static uint64_t g_last_pos_save_ms = 0;
 static char g_ui_msg[256];
 static int g_ui_msg_err = 0;
+
+static int consume_test_menu_cmd(void) {
+    char cmd_path[MAX_PATH];
+    DWORD n = GetEnvironmentVariableA("MHGU_RISEAIM_TEST_CMD", cmd_path, sizeof cmd_path);
+    if (!n || n >= sizeof cmd_path) return 0;
+    FILE *f = fopen(cmd_path, "rb");
+    if (!f) return 0;
+    char buf[64] = "";
+    size_t got = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[got] = '\0';
+    if (!got) return 0;
+    /* Clear file before executing so command runs once */
+    FILE *wf = fopen(cmd_path, "wb");
+    if (wf) fclose(wf);
+    if (strncmp(buf, "reset", 5) == 0) return 1;
+    if (strncmp(buf, "delete", 6) == 0) return 2;
+    if (strncmp(buf, "diag", 4) == 0) return 3;
+    if (strncmp(buf, "reload", 6) == 0) return 4;
+    return 0;
+}
 
 int pad_menu_is_capturing(void) {
     return InterlockedCompareExchange(&g_cap_active, 0, 0) != 0;
@@ -348,7 +369,11 @@ static float current_ui_scale_ex(float *out_work_x, float *out_work_y,
 
 static void draw_gamepad_contents(float sc, const char *table_id) {
     PadConfig cfg;
+    RiseGameOpts gopts;
+    RiseOwnership own;
     pad_config_get(&cfg);
+    pad_gameopts_get(&gopts);
+    pad_eval_ownership(&cfg, &gopts, &own, 0);
 
     PadImVec4 col_title = {0.45f, 0.85f, 1.0f, 1.0f};
     PadImVec4 col_ok    = {0.40f, 0.92f, 0.45f, 1.0f};
@@ -356,8 +381,18 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     PadImVec4 col_err   = {1.00f, 0.38f, 0.38f, 1.0f};
     PadImVec4 col_dim   = {0.72f, 0.78f, 0.86f, 1.0f};
 
-    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.2 · 手柄自定义键位");
-    p_igTextColored(col_dim, "配置文件: engine_modules/riseaim/rise_aim.ini [Gamepad] (即时生效 · 仅任务内持重弩时生效 · 键鼠不受影响)");
+    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.3 · 手柄自定义键位（接管制 · 仅任务内持重弩生效）");
+    p_igTextColored(col_ok, "%s", own.taken_ui);
+    p_igTextColored(col_title, "%s", own.native_kept_ui);
+    p_igTextColored(col_dim, "%s", own.gameopt_ui);
+    if (own.override_count > 0) {
+        for (int a = 0; a < PAD_ACT_COUNT; a++) {
+            if (own.action_override[a]) {
+                p_igTextColored(col_warn, "覆盖提示 [%s]: %s",
+                                pad_action_label((PadAction)a), own.action_note[a]);
+            }
+        }
+    }
     p_igSeparator();
 
     if (InterlockedCompareExchange(&g_cap_active, 0, 0)) {
@@ -375,15 +410,15 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     } else if (cfg.status_msg[0]) {
         p_igTextColored(col_ok, "状态: %s", cfg.status_msg);
     } else {
-        p_igTextColored(col_ok, "状态: 已就绪 (默认崛起重弩手感)");
+        p_igTextColored(col_ok, "状态: 已就绪 (v1.1.3 崛起重弩手感 · 局外与聊天不接管)");
     }
 
     PadImVec2 tbl_sz = {0.0f, 0.0f};
     int tbl_flags = IMGUI_TBL_BORDERS_INNER_H | IMGUI_TBL_ROW_BG;
     int pushed_vars = 0;
     if (p_igPushStyleVar_Vec2 && p_igPopStyleVar) {
-        PadImVec2 cpad = {4.0f * sc, 2.0f * sc};
-        PadImVec2 fpad = {4.0f * sc, 2.0f * sc};
+        PadImVec2 cpad = {4.0f * sc, 1.5f * sc};
+        PadImVec2 fpad = {4.0f * sc, 1.5f * sc};
         p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_CELL_PAD, cpad);
         p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_FRAME_PAD, fpad);
         pushed_vars = 2;
@@ -400,7 +435,11 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
 
             p_igTableSetColumnIndex(0);
             p_igAlignTextToFramePadding();
-            p_igText("%s", pad_action_label((PadAction)a));
+            if (own.action_override[a]) {
+                p_igTextColored(col_err, "%s [覆盖原生]", pad_action_label((PadAction)a));
+            } else {
+                p_igText("%s", pad_action_label((PadAction)a));
+            }
 
             /* Column 1: Primary slot (0) */
             p_igTableSetColumnIndex(1);
@@ -445,17 +484,47 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     }
 
     p_igSeparator();
-    PadImVec2 btn_reset = {180.0f * sc, 0.0f};
-    if (p_igButton("恢复默认 / Reset Defaults", btn_reset)) {
+    int test_cmd = consume_test_menu_cmd();
+
+    PadImVec2 btn_reset = {176.0f * sc, 0.0f};
+    if (p_igButton("恢复崛起默认 / Reset", btn_reset) || test_cmd == 1) {
         cancel_capture();
         char err[256] = "";
         pad_config_reset_defaults(err, sizeof err);
-        snprintf(g_ui_msg, sizeof g_ui_msg, "已恢复默认崛起键位 (L3蹲下/B蹲射/R3锁定/LB功能键/RB+XYB狩技)");
+        g_has_saved_pos = 0;
+        g_has_spawn_pos = 0;
+        snprintf(g_ui_msg, sizeof g_ui_msg, "已恢复崛起默认键位 (rise_aim.ini 与内置默认一致)");
         g_ui_msg_err = 0;
     }
-    p_igSameLine(0.0f, 12.0f * sc);
-    PadImVec2 btn_reload = {180.0f * sc, 0.0f};
-    if (p_igButton("重新加载 / Reload INI", btn_reload)) {
+    p_igSameLine(0.0f, 8.0f * sc);
+    PadImVec2 btn_del = {186.0f * sc, 0.0f};
+    if (p_igButton("清除本地配置 / Clear INI", btn_del) || test_cmd == 2) {
+        cancel_capture();
+        char err[256] = "";
+        if (pad_config_delete_local_ini(err, sizeof err)) {
+            g_has_saved_pos = 0;
+            snprintf(g_ui_msg, sizeof g_ui_msg, "已清除 rise_aim.ini，重启游戏将自动重新生成默认配置");
+            g_ui_msg_err = 0;
+        } else {
+            snprintf(g_ui_msg, sizeof g_ui_msg, "清除配置失败: %s", err[0] ? err : "unknown");
+            g_ui_msg_err = 1;
+        }
+    }
+    p_igSameLine(0.0f, 8.0f * sc);
+    PadImVec2 btn_diag = {172.0f * sc, 0.0f};
+    if (p_igButton("导出诊断 / Export Diag", btn_diag) || test_cmd == 3) {
+        char dpath[MAX_PATH] = "";
+        if (pad_config_export_diagnostics(dpath, sizeof dpath)) {
+            snprintf(g_ui_msg, sizeof g_ui_msg, "诊断已导出: %s", dpath);
+            g_ui_msg_err = 0;
+        } else {
+            snprintf(g_ui_msg, sizeof g_ui_msg, "导出诊断失败 / Export failed");
+            g_ui_msg_err = 1;
+        }
+    }
+    p_igSameLine(0.0f, 8.0f * sc);
+    PadImVec2 btn_reload = {144.0f * sc, 0.0f};
+    if (p_igButton("重载 / Reload", btn_reload) || test_cmd == 4) {
         cancel_capture();
         if (pad_config_reload_now()) {
             snprintf(g_ui_msg, sizeof g_ui_msg, "已从 rise_aim.ini 重新加载");
@@ -468,7 +537,12 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
 }
 
 static void maybe_save_window_pos(int force) {
-    if (!g_has_cur_pos) return;
+    if (!g_has_cur_pos || pad_config_is_deleted()) return;
+    /* Do not dirty rise_aim.ini with menu_pos_x/y unless user actually dragged the window */
+    if (!g_has_saved_pos && g_has_spawn_pos &&
+        g_cur_pos_x == g_spawn_pos_x && g_cur_pos_y == g_spawn_pos_y) {
+        return;
+    }
     if (g_has_saved_pos && g_cur_pos_x == g_last_saved_x && g_cur_pos_y == g_last_saved_y) return;
     uint64_t now = GetTickCount64();
     if (!force && g_last_pos_save_ms && now - g_last_pos_save_ms < 300ull) return;
@@ -486,8 +560,8 @@ static void draw_gamepad_window(void) {
 
     float wx = 0.0f, wy = 0.0f, ww = 1280.0f, wh = 720.0f;
     float sc = current_ui_scale_ex(&wx, &wy, &ww, &wh);
-    float win_w = 800.0f * sc;
-    float win_h = 700.0f * sc;
+    float win_w = 820.0f * sc;
+    float win_h = 740.0f * sc;
     if (win_w > ww - 16.0f) win_w = ww - 16.0f;
     if (win_h > wh - 16.0f) win_h = wh - 16.0f;
 
@@ -544,6 +618,11 @@ static void draw_gamepad_window(void) {
             g_cur_pos_x = (int)(cur_p.x + (cur_p.x >= 0.0f ? 0.5f : -0.5f));
             g_cur_pos_y = (int)(cur_p.y + (cur_p.y >= 0.0f ? 0.5f : -0.5f));
             g_has_cur_pos = 1;
+            if (!g_has_spawn_pos) {
+                g_spawn_pos_x = g_cur_pos_x;
+                g_spawn_pos_y = g_cur_pos_y;
+                g_has_spawn_pos = 1;
+            }
             if (!g_open_logged) {
                 g_open_logged = 1;
                 riseaim_log("[riseaim/padmenu] visible pos=(%d,%d) size=(%d,%d) focus_front=%d\n",
@@ -576,9 +655,9 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
         float sc = current_ui_scale_ex(NULL, NULL, NULL, NULL);
         bool open = true;
         if (p_igCollapsingHeader) {
-            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.2)", IMGUI_TREENODE_DEFAULT_OPEN);
+            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.3)", IMGUI_TREENODE_DEFAULT_OPEN);
         } else {
-            p_igText("Rise Aim v1.1.2 - 重弩手柄键位设置");
+            p_igText("Rise Aim v1.1.3 - 重弩手柄键位设置");
         }
         if (open) {
             PadImVec2 bsz = {200.0f * sc, 0.0f};
@@ -586,6 +665,7 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
                 g_win_open = true;
                 g_focus_req = 2;
                 g_open_logged = 0;
+                g_has_spawn_pos = 0;
             }
             p_igSpacing();
             draw_gamepad_contents(sc, "pad_binds_embedded");
@@ -600,6 +680,7 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
             g_win_open = true;
             g_focus_req = 2;
             g_open_logged = 0;
+            g_has_spawn_pos = 0;
         }
         if (!forge_active && g_prev_forge_active) {
             maybe_save_window_pos(1);
@@ -616,77 +697,57 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
 static int hooked_forge_plugin_titles(const char **out, int max) {
     int n = g_fpt_tramp ? g_fpt_tramp(out, max) : 0;
     if (InterlockedCompareExchange(&g_menu_enabled, 0, 0) && out && n >= 0 && n < max) {
-        out[n++] = "riseaim - 崛起重弩手感 v1.1.2  (手柄设置 → 左侧 Plugin UI)";
+        out[n++] = "riseaim - 崛起重弩手感 v1.1.3  (手柄设置 → 左侧 Plugin UI)";
     }
     return n;
 }
 
 #if defined(_WIN64)
-static const unsigned char k_fir_prologue[18] = {
-    0x41, 0x57, 0x41, 0x56, 0x41, 0x54,             // push r15, r14, r12
-    0x56, 0x57, 0x53,                               // push rsi, rdi, rbx
-    0x48, 0x83, 0xEC, 0x28,                         // sub rsp, 0x28
-    0x89, 0xD6,                                     // mov esi, edx
-    0x48, 0x89, 0xCF                                // mov rdi, rcx
-};
-
-static const unsigned char k_fpt_head0[5] = {0x56, 0x57, 0x4C, 0x63, 0x05};
-static const unsigned char k_fpt_head9[7] = {0x4D, 0x85, 0xC0, 0x41, 0x0F, 0x9E, 0xC1};
-
-static void make_jmp(unsigned char *dst, const void *to) {
-    dst[0] = 0xFF; dst[1] = 0x25; dst[2] = dst[3] = dst[4] = dst[5] = 0;
-    memcpy(dst + 6, &to, 8);
-}
-
-static int swap16(unsigned char *at, const unsigned char *expect, const unsigned char *repl) {
-    unsigned long long lo = 0, hi = 0, nlo = 0, nhi = 0;
-    memcpy(&lo, expect, 8);
-    memcpy(&hi, expect + 8, 8);
-    memcpy(&nlo, repl, 8);
-    memcpy(&nhi, repl + 8, 8);
-    unsigned char ok;
-    __asm__ __volatile__(
-        "lock cmpxchg16b %1\n\t"
-        "sete %0"
-        : "=q"(ok), "+m"(*(volatile unsigned char(*)[16])at), "+a"(lo), "+d"(hi)
-        : "b"(nlo), "c"(nhi)
-        : "cc", "memory");
-    return ok;
-}
-
 static int resolve_cimgui_symbols(HMODULE exe) {
-    p_igBegin = (fn_igBegin)GetProcAddress(exe, "igBegin");
-    p_igEnd = (fn_igEnd)GetProcAddress(exe, "igEnd");
-    p_igSetNextWindowPos = (fn_igSetNextWindowPos)GetProcAddress(exe, "igSetNextWindowPos");
-    p_igSetNextWindowSize = (fn_igSetNextWindowSize)GetProcAddress(exe, "igSetNextWindowSize");
-    p_igSetNextWindowFocus = (fn_igSetNextWindowFocus)GetProcAddress(exe, "igSetNextWindowFocus");
-    p_igText = (fn_igText)GetProcAddress(exe, "igText");
-    p_igTextColored = (fn_igTextColored)GetProcAddress(exe, "igTextColored");
-    p_igTextWrapped = (fn_igTextWrapped)GetProcAddress(exe, "igTextWrapped");
-    p_igSeparator = (fn_igSeparator)GetProcAddress(exe, "igSeparator");
-    p_igSeparatorText = (fn_igSeparatorText)GetProcAddress(exe, "igSeparatorText");
-    p_igSameLine = (fn_igSameLine)GetProcAddress(exe, "igSameLine");
-    p_igSpacing = (fn_igSpacing)GetProcAddress(exe, "igSpacing");
-    p_igButton = (fn_igButton)GetProcAddress(exe, "igButton");
-    p_igSmallButton = (fn_igSmallButton)GetProcAddress(exe, "igSmallButton");
-    p_igPushID_Int = (fn_igPushID_Int)GetProcAddress(exe, "igPushID_Int");
-    p_igPopID = (fn_igPopID)GetProcAddress(exe, "igPopID");
-    p_igBeginTable = (fn_igBeginTable)GetProcAddress(exe, "igBeginTable");
-    p_igEndTable = (fn_igEndTable)GetProcAddress(exe, "igEndTable");
-    p_igTableSetupColumn = (fn_igTableSetupColumn)GetProcAddress(exe, "igTableSetupColumn");
-    p_igTableHeadersRow = (fn_igTableHeadersRow)GetProcAddress(exe, "igTableHeadersRow");
-    p_igTableNextRow = (fn_igTableNextRow)GetProcAddress(exe, "igTableNextRow");
-    p_igTableSetColumnIndex = (fn_igTableSetColumnIndex)GetProcAddress(exe, "igTableSetColumnIndex");
-    p_igAlignTextToFramePadding = (fn_igAlignTextToFramePadding)GetProcAddress(exe, "igAlignTextToFramePadding");
-    p_igIsKeyPressed = (fn_igIsKeyPressed_Bool)GetProcAddress(exe, "igIsKeyPressed_Bool");
-    p_igFindWindowByName = (fn_igFindWindowByName)GetProcAddress(exe, "igFindWindowByName");
-    p_igGetCurrentWindow = (fn_igGetCurrentWindow)GetProcAddress(exe, "igGetCurrentWindow");
-    p_igBringWindowToFocusFront = (fn_igBringWindowToFocusFront)GetProcAddress(exe, "igBringWindowToFocusFront");
-    p_igBringWindowToDisplayFront = (fn_igBringWindowToDisplayFront)GetProcAddress(exe, "igBringWindowToDisplayFront");
-    p_igCollapsingHeader = (fn_igCollapsingHeader_TreeNodeFlags)GetProcAddress(exe, "igCollapsingHeader_TreeNodeFlags");
-    p_igGetMainViewport = (fn_igGetMainViewport)GetProcAddress(exe, "igGetMainViewport");
-    p_igPushStyleVar_Vec2 = (fn_igPushStyleVar_Vec2)GetProcAddress(exe, "igPushStyleVar_Vec2");
-    p_igPopStyleVar = (fn_igPopStyleVar)GetProcAddress(exe, "igPopStyleVar");
+    static const char *const k_names[30] = {
+        "igBegin", "igEnd", "igSetNextWindowPos", "igSetNextWindowSize", "igSetNextWindowFocus",
+        "igText", "igTextColored", "igSeparator", "igSameLine", "igSpacing",
+        "igButton", "igSmallButton", "igPushID_Int", "igPopID",
+        "igBeginTable", "igEndTable", "igTableSetupColumn", "igTableHeadersRow", "igTableNextRow",
+        "igTableSetColumnIndex", "igAlignTextToFramePadding", "igIsKeyPressed_Bool",
+        "igFindWindowByName", "igGetCurrentWindow", "igBringWindowToFocusFront",
+        "igBringWindowToDisplayFront", "igCollapsingHeader_TreeNodeFlags", "igGetMainViewport",
+        "igPushStyleVar_Vec2", "igPopStyleVar"
+    };
+    void *ptrs[30];
+    const char *src = NULL;
+    sym_resolve_cimgui_table(exe, k_names, 30, ptrs, &src, riseaim_log);
+
+    p_igBegin                    = (fn_igBegin)ptrs[0];
+    p_igEnd                      = (fn_igEnd)ptrs[1];
+    p_igSetNextWindowPos         = (fn_igSetNextWindowPos)ptrs[2];
+    p_igSetNextWindowSize        = (fn_igSetNextWindowSize)ptrs[3];
+    p_igSetNextWindowFocus       = (fn_igSetNextWindowFocus)ptrs[4];
+    p_igText                     = (fn_igText)ptrs[5];
+    p_igTextColored              = (fn_igTextColored)ptrs[6];
+    p_igSeparator                = (fn_igSeparator)ptrs[7];
+    p_igSameLine                 = (fn_igSameLine)ptrs[8];
+    p_igSpacing                  = (fn_igSpacing)ptrs[9];
+    p_igButton                   = (fn_igButton)ptrs[10];
+    p_igSmallButton              = (fn_igSmallButton)ptrs[11];
+    p_igPushID_Int               = (fn_igPushID_Int)ptrs[12];
+    p_igPopID                    = (fn_igPopID)ptrs[13];
+    p_igBeginTable               = (fn_igBeginTable)ptrs[14];
+    p_igEndTable                 = (fn_igEndTable)ptrs[15];
+    p_igTableSetupColumn         = (fn_igTableSetupColumn)ptrs[16];
+    p_igTableHeadersRow          = (fn_igTableHeadersRow)ptrs[17];
+    p_igTableNextRow             = (fn_igTableNextRow)ptrs[18];
+    p_igTableSetColumnIndex      = (fn_igTableSetColumnIndex)ptrs[19];
+    p_igAlignTextToFramePadding  = (fn_igAlignTextToFramePadding)ptrs[20];
+    p_igIsKeyPressed             = (fn_igIsKeyPressed_Bool)ptrs[21];
+    p_igFindWindowByName         = (fn_igFindWindowByName)ptrs[22];
+    p_igGetCurrentWindow         = (fn_igGetCurrentWindow)ptrs[23];
+    p_igBringWindowToFocusFront  = (fn_igBringWindowToFocusFront)ptrs[24];
+    p_igBringWindowToDisplayFront= (fn_igBringWindowToDisplayFront)ptrs[25];
+    p_igCollapsingHeader         = (fn_igCollapsingHeader_TreeNodeFlags)ptrs[26];
+    p_igGetMainViewport          = (fn_igGetMainViewport)ptrs[27];
+    p_igPushStyleVar_Vec2        = (fn_igPushStyleVar_Vec2)ptrs[28];
+    p_igPopStyleVar              = (fn_igPopStyleVar)ptrs[29];
 
     return p_igBegin && p_igEnd && p_igSetNextWindowPos && p_igSetNextWindowSize &&
            p_igSetNextWindowFocus && p_igText && p_igTextColored && p_igSeparator &&
@@ -699,83 +760,29 @@ static int resolve_cimgui_symbols(HMODULE exe) {
 
 static int install_fir_hook(HMODULE exe) {
     unsigned char *target = (unsigned char *)GetProcAddress(exe, "forge_imgui_run");
-    if (!target || ((uintptr_t)target & 15) != 0 ||
-        memcmp(target, k_fir_prologue, sizeof k_fir_prologue) != 0) {
-        riseaim_log("[riseaim/padmenu] skip forge_imgui_run: missing or prologue differs\n");
+    if (!target) {
+        riseaim_log("[riseaim/padmenu] skip forge_imgui_run: missing export\n");
         return 0;
     }
-    unsigned char *tramp = (unsigned char *)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (!tramp) return 0;
-    memcpy(tramp, k_fir_prologue, sizeof k_fir_prologue);
-    make_jmp(tramp + sizeof k_fir_prologue, target + sizeof k_fir_prologue);
-
-    unsigned char patch[16];
-    make_jmp(patch, (const void *)hooked_forge_imgui_run);
-    patch[14] = patch[15] = 0x90;
-
-    DWORD old = 0, ignore;
-    if (!VirtualProtect(target, 16, PAGE_EXECUTE_READWRITE, &old)) {
-        VirtualFree(tramp, 0, MEM_RELEASE);
+    if (!sym_install_x64_detour("forge_imgui_run", target, (const void *)hooked_forge_imgui_run,
+                                14, &g_fir_detour, riseaim_log)) {
         return 0;
     }
-    g_fir_tramp = (fn_forge_imgui_run)(void *)tramp;
-    g_fir_target = target;
-    memcpy(g_fir_saved, target, 16);
-    int ok = swap16(target, g_fir_saved, patch);
-    VirtualProtect(target, 16, old, &ignore);
-    if (!ok) {
-        VirtualFree(tramp, 0, MEM_RELEASE);
-        g_fir_target = NULL;
-        return 0;
-    }
-    FlushInstructionCache(GetCurrentProcess(), target, 16);
-    InterlockedExchange(&g_fir_installed, 1);
+    g_fir_tramp = (fn_forge_imgui_run)g_fir_detour.trampoline;
     return 1;
 }
 
 static int install_fpt_hook(HMODULE exe) {
     unsigned char *target = (unsigned char *)GetProcAddress(exe, "forge_plugin_titles");
-    if (!target || ((uintptr_t)target & 15) != 0 ||
-        memcmp(target, k_fpt_head0, sizeof k_fpt_head0) != 0 ||
-        memcmp(target + 9, k_fpt_head9, sizeof k_fpt_head9) != 0) {
-        riseaim_log("[riseaim/padmenu] skip forge_plugin_titles: missing or prologue differs\n");
+    if (!target) {
+        riseaim_log("[riseaim/padmenu] skip forge_plugin_titles: missing export\n");
         return 0;
     }
-    int32_t disp32 = 0;
-    memcpy(&disp32, target + 5, 4);
-    uintptr_t abs_nplugins = (uintptr_t)(target + 9) + (intptr_t)disp32;
-
-    unsigned char *tramp = (unsigned char *)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (!tramp) return 0;
-    size_t p = 0;
-    tramp[p++] = 0x56; tramp[p++] = 0x57;                      // push rsi; push rdi
-    tramp[p++] = 0x49; tramp[p++] = 0xB8;                      // movabs <abs_nplugins>, %r8
-    memcpy(tramp + p, &abs_nplugins, 8); p += 8;
-    tramp[p++] = 0x4D; tramp[p++] = 0x63; tramp[p++] = 0x00;   // movslq (%r8), %r8
-    memcpy(tramp + p, k_fpt_head9, sizeof k_fpt_head9); p += sizeof k_fpt_head9;
-    make_jmp(tramp + p, target + 16);
-
-    unsigned char patch[16];
-    make_jmp(patch, (const void *)hooked_forge_plugin_titles);
-    patch[14] = patch[15] = 0x90;
-
-    DWORD old = 0, ignore;
-    if (!VirtualProtect(target, 16, PAGE_EXECUTE_READWRITE, &old)) {
-        VirtualFree(tramp, 0, MEM_RELEASE);
+    if (!sym_install_x64_detour("forge_plugin_titles", target, (const void *)hooked_forge_plugin_titles,
+                                14, &g_fpt_detour, riseaim_log)) {
         return 0;
     }
-    g_fpt_tramp = (fn_forge_plugin_titles)(void *)tramp;
-    g_fpt_target = target;
-    memcpy(g_fpt_saved, target, 16);
-    int ok = swap16(target, g_fpt_saved, patch);
-    VirtualProtect(target, 16, old, &ignore);
-    if (!ok) {
-        VirtualFree(tramp, 0, MEM_RELEASE);
-        g_fpt_target = NULL;
-        return 0;
-    }
-    FlushInstructionCache(GetCurrentProcess(), target, 16);
-    InterlockedExchange(&g_fpt_installed, 1);
+    g_fpt_tramp = (fn_forge_plugin_titles)g_fpt_detour.trampoline;
     return 1;
 }
 #endif
@@ -789,7 +796,7 @@ void pad_menu_start(int enabled) {
 #if defined(_WIN64)
     HMODULE exe = GetModuleHandleA(NULL);
     if (!resolve_cimgui_symbols(exe)) {
-        riseaim_log("[riseaim/padmenu] skip: required cimgui exports missing\n");
+        riseaim_log("[riseaim/padmenu] skip: required cimgui symbols unresolved\n");
         return;
     }
     int fir = install_fir_hook(exe);
@@ -810,30 +817,8 @@ void pad_menu_stop(void) {
     InterlockedExchange(&g_menu_enabled, 0);
     cancel_capture();
 #if defined(_WIN64)
-    if (InterlockedCompareExchange(&g_fir_installed, 0, 0) && g_fir_target) {
-        unsigned char patch[16];
-        make_jmp(patch, (const void *)hooked_forge_imgui_run);
-        patch[14] = patch[15] = 0x90;
-        DWORD old = 0, ignore;
-        if (VirtualProtect(g_fir_target, 16, PAGE_EXECUTE_READWRITE, &old)) {
-            swap16(g_fir_target, patch, g_fir_saved);
-            VirtualProtect(g_fir_target, 16, old, &ignore);
-            FlushInstructionCache(GetCurrentProcess(), g_fir_target, 16);
-        }
-        InterlockedExchange(&g_fir_installed, 0);
-    }
-    if (InterlockedCompareExchange(&g_fpt_installed, 0, 0) && g_fpt_target) {
-        unsigned char patch[16];
-        make_jmp(patch, (const void *)hooked_forge_plugin_titles);
-        patch[14] = patch[15] = 0x90;
-        DWORD old = 0, ignore;
-        if (VirtualProtect(g_fpt_target, 16, PAGE_EXECUTE_READWRITE, &old)) {
-            swap16(g_fpt_target, patch, g_fpt_saved);
-            VirtualProtect(g_fpt_target, 16, old, &ignore);
-            FlushInstructionCache(GetCurrentProcess(), g_fpt_target, 16);
-        }
-        InterlockedExchange(&g_fpt_installed, 0);
-    }
+    sym_remove_x64_detour(&g_fir_detour, riseaim_log);
+    sym_remove_x64_detour(&g_fpt_detour, riseaim_log);
     Sleep(30);
 #endif
 }

@@ -1,4 +1,4 @@
-// MHGURecomp 0.20.3, HBG aimed walk. Guest angles are one turn per 65536.
+// MHGURecomp (0.20.3 ~ 0.21.1+), HBG aimed walk. Guest angles are one turn per 65536.
 #include <windows.h>
 #include <math.h>
 #include <stdbool.h>
@@ -9,22 +9,23 @@
 #include <string.h>
 #include "engine_module_api.h"
 #include "keymap.h"
+#include "sym_resolve.h"
 
-#define STICK_HEADING 0x47f678u
-#define AIM_TURN      0x4a1738u
-#define CAMERA_STICK  0x2255ccu
-#define SET_ACTION    0x4831e0u
-#define SET_ACTION_VT 0x4ab670u
-#define ROOT_MOTION   0x73a5bcu
-#define ANIM_MOTION   0xb54a68u
+#define STICK_HEADING    (g_riseaim_syms.stick_heading)
+#define AIM_TURN         (g_riseaim_syms.aim_turn)
+#define CAMERA_STICK     (g_riseaim_syms.camera_stick)
+#define SET_ACTION       (g_riseaim_syms.set_action)
+#define SET_ACTION_VT    (g_riseaim_syms.set_action_vt)
+#define ROOT_MOTION      (g_riseaim_syms.root_motion)
+#define ANIM_MOTION      (g_riseaim_syms.anim_motion)
 #define BODY_YAW         0xfecu
 #define AIM_YAW          0x14a0u
-#define BODY_TURN        0x4807a0u
+#define BODY_TURN        (g_riseaim_syms.body_turn)
 #define BODY_STORE       0x480898u
-#define AIM_CAMERA       0x226e84u
-#define HBG_RETICLE_MODE 0x138bb1cu
-#define HBG_MUZZLE_POS   0x13891fcu
-#define HBG_AIM_ACT      0x138b238u
+#define AIM_CAMERA       (g_riseaim_syms.aim_camera)
+#define HBG_RETICLE_MODE (g_riseaim_syms.hbg_reticle_mode)
+#define HBG_MUZZLE_POS   (g_riseaim_syms.hbg_muzzle_pos)
+#define HBG_AIM_ACT      (g_riseaim_syms.hbg_aim_act)
 #define GUEST(a) ((uintptr_t)(0x10000000000ull + (uint32_t)(a)))
 #define U8(a)  (*(volatile uint8_t *)GUEST(a))
 #define U16(a) (*(volatile uint16_t *)GUEST(a))
@@ -97,31 +98,27 @@ static bool strafe_valid_cam_for(uint32_t cam, uint32_t p) {
            guest_readable(cam + 0x9d8u, 24);
 }
 
-// The 0.20.3 mousecam exporter only provides add(), not drain(). These data
-// and mutex RVAs belong to the exact CodeView build below.
+// Runtime-bound host mousecam queue & helpers (resolved by signature scan first,
+// PE build table fallback for 0.20.3 / 0.21.1).
 static unsigned char *image;
-#define HOST_VALUE(type, rva) (*(type *)(image + (rva)))
-#define RAW_X       HOST_VALUE(float, 0xdba490)
-#define RAW_Y       HOST_VALUE(float, 0xdba494)
-#define TRAIL_X     HOST_VALUE(float, 0xdba4b8)
-#define TRAIL_Y     HOST_VALUE(float, 0xdba4b4)
-#define REST_YAW    HOST_VALUE(float, 0xdba4bc)
-#define REST_PITCH  HOST_VALUE(float, 0xdba4b0)
-#define STICK_RUNS  HOST_VALUE(uint32_t, 0xdba4a8)
-#define LAST_RUNS   HOST_VALUE(uint32_t, 0xdba4c0)
-#define MOUSE_MUTEX (image + 0x95e8c8)
+#define RAW_X       (g_riseaim_mousecam.raw_x ? *g_riseaim_mousecam.raw_x : 0.0f)
+#define TRAIL_X     (g_riseaim_mousecam.trail_x ? *g_riseaim_mousecam.trail_x : 0.0f)
+static inline void sync_mousecam_runs(void) {
+    if (g_riseaim_mousecam.stick_runs && g_riseaim_mousecam.aimcam_runs) {
+        *g_riseaim_mousecam.aimcam_runs = *g_riseaim_mousecam.stick_runs;
+    }
+}
 
-// mhgurecomp 0.20.3 internals (static, verified by prologue bytes in bind_mouse_queue).
-typedef bool (*HostTakeTurn)(uint32_t inv, int32_t *dyaw, int32_t *dpitch);
-typedef int (*HostAimPitchTurn)(void *cpu, uint32_t cam, uint32_t player, uint32_t mode, int32_t dpitch);
+typedef SymHostTakeTurn HostTakeTurn;
+typedef SymHostAimPitchTurn HostAimPitchTurn;
 static HostTakeTurn host_take_turn;
 static HostAimPitchTurn host_aim_pitch_turn;
 static uint64_t last_turn_present;
 
 static uint32_t resolve_cam(uint32_t p) {
     if (strafe_valid_cam_for(last_cam, p)) return last_cam;
-    if (image) {
-        uint32_t cand = HOST_VALUE(uint32_t, 0xdba498);
+    if (g_riseaim_mousecam.cam_ptr) {
+        uint32_t cand = *g_riseaim_mousecam.cam_ptr;
         if (strafe_valid_cam_for(cand, p)) {
             last_cam = cand;
             return cand;
@@ -292,26 +289,10 @@ static _Thread_local struct {
 static _Thread_local uint32_t stopped_player;
 
 static bool bind_mouse_queue(HMODULE exe) {
-    static const unsigned char build[] = {
-        'R','S','D','S',0xb7,0x4a,0x69,0x48,0x22,0x67,0x63,0xb7,
-        0x4c,0x4c,0x44,0x20,0x50,0x44,0x42,0x2e,1,0,0,0
-    };
-    unsigned char *base = (unsigned char *)exe;
-    IMAGE_NT_HEADERS *nt = (void *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp != 0x6b07468d || nt->OptionalHeader.SizeOfImage != 0x2a28000 ||
-        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG].VirtualAddress != 0x95b000 ||
-        (void *)GetProcAddress(exe, "mousecam_add") != base + 0xeff20 ||
-        memcmp(base + 0x95b01c, build, sizeof build)) return false;
-    if (!GetProcAddress(exe, "config_live_mouse_sensitivity")) return false;
-    image = base;
-    // Post-shot camera (v1.1.2): reuse the host's own mouse math so look speed,
-    // smoothing and Y-invert stay identical to the normal aimed camera.
-    static const unsigned char take_turn_head[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57};
-    static const unsigned char pitch_turn_head[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x30};
-    if (!memcmp(base + 0xf05d0, take_turn_head, sizeof take_turn_head))
-        host_take_turn = (HostTakeTurn)(void *)(base + 0xf05d0);
-    if (!memcmp(base + 0xf0850, pitch_turn_head, sizeof pitch_turn_head))
-        host_aim_pitch_turn = (HostAimPitchTurn)(void *)(base + 0xf0850);
+    if (!sym_bind_mousecam(exe, host ? host->log : NULL)) return false;
+    image = (unsigned char *)exe;
+    host_take_turn = g_riseaim_mousecam.take_turn ? g_riseaim_mousecam.take_turn : sym_mousecam_fallback_take_turn;
+    host_aim_pitch_turn = g_riseaim_mousecam.aim_pitch_turn;
     return true;
 }
 
@@ -422,8 +403,9 @@ static bool crouch_rstick_active;
 static float dt_override;  // unit tests only
 
 static uint8_t read_guest_cam_invert(void) {
-    if (!guest_readable(0x1a8ca48u, 4)) return 0;
-    uint32_t gc = U32(0x1a8ca48u);
+    uint32_t gc_ptr = g_riseaim_syms.game_ctx;
+    if (!gc_ptr || !guest_readable(gc_ptr, 4)) return 0;
+    uint32_t gc = U32(gc_ptr);
     if (gc < 0x08000000u || gc > 0xf0000000u - 0x100u || (gc & 3) || !guest_readable(gc + 0x66u, 1)) return 0;
     return U8(gc + 0x66u);
 }
@@ -573,7 +555,7 @@ static void apply_post_shot_camera(Cpu *c, uint32_t p, uint32_t cam) {
     if (image && host_take_turn) {
         if (host_take_turn(inv, &mdyaw, &mdpitch)) {
             // keep the host's aim_turn happy once recoil ends
-            LAST_RUNS = STICK_RUNS;
+            sync_mousecam_runs();
         } else {
             mdyaw = mdpitch = 0;
         }
@@ -959,7 +941,7 @@ static void aim_turn(Cpu *c) {
     if (image && valid_player(p) && holding_aim(p) && last_stick_present < *present) {
         // camera_stick did not run this present (e.g. just stopped from 2:16 to 1:46);
         // keep mhgurecomp's aim_turn from skipping one frame and surging on the next.
-        LAST_RUNS = STICK_RUNS;
+        sync_mousecam_runs();
     }
     float rx0 = (riseaim_session_enabled && image) ? RAW_X : 0.0f;
     // v1.1.2: while the bullet has not left the barrel the native turn (mouse and
@@ -1090,7 +1072,7 @@ static void set_action(Cpu *c) {
         snap_at(p, &U32(p + BODY_YAW));
     if (was_walk && image && valid_player(p) && holding_aim(p) && last_stick_present < *present &&
         (U16(p + 0x2506) != 2 || U16(p + 0x250a) != 16)) {
-        LAST_RUNS = STICK_RUNS;
+        sync_mousecam_runs();
     }
 }
 
@@ -1315,47 +1297,38 @@ static void muzzle_pos(Cpu *c) {
     next_hook(c, HBG_MUZZLE_POS);
 }
 
-static const struct { uint32_t pc; Hook hook; const char *name; } hooks[] = {
-    {SET_ACTION, set_action, "riseaim:strafe_stop"},
-    {SET_ACTION_VT, set_action_vt, "riseaim:roll_dir"},
-    {AIM_TURN, aim_turn, "riseaim:strafe_mode"},
-    {STICK_HEADING, stick_heading, "riseaim:strafe_heading"},
-    {ROOT_MOTION, root_motion, "riseaim:strafe_motion"},
-    {ANIM_MOTION, anim_motion, "riseaim:strafe_animation"},
-    {CAMERA_STICK, camera_stick, "riseaim:strafe_mouse"},
-    {AIM_CAMERA, aim_camera, "riseaim:strafe_aimcam"},
-    {HBG_RETICLE_MODE, reticle_mode, "riseaim:reticle_mode"},
-    {HBG_MUZZLE_POS, muzzle_pos, "riseaim:muzzle_pos"},
-    {HBG_AIM_ACT, hbg_aim_act, "riseaim:hbg_aim_act"},
-};
+typedef struct { uint32_t pc; Hook hook; const char *name; } StrafeHookEntry;
+static StrafeHookEntry hooks[11];
 static size_t installed;
 
 static DWORD WINAPI install(void *unused) {
     (void)unused;
     while (WaitForSingleObject(stop_event, 20) == WAIT_TIMEOUT) {
-        if (!lookup(ROOT_MOTION) || !lookup(AIM_TURN) || !lookup(STICK_HEADING) ||
-            !lookup(ANIM_MOTION) || !lookup(SET_ACTION) || !lookup(SET_ACTION_VT) ||
-            !lookup(CAMERA_STICK) || !lookup(AIM_CAMERA) || !lookup(HBG_RETICLE_MODE) ||
-            !lookup(HBG_MUZZLE_POS) || !lookup(HBG_AIM_ACT)) continue;
-        // Dispatch tables are loaded before the guest text. Wait for its
-        // mapping before comparing the exact instructions on this build.
-        MEMORY_BASIC_INFORMATION mbi;
-        if (!VirtualQuery((void *)GUEST(0x73a6f8), &mbi, sizeof mbi) ||
-            mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
-        if (!U32(0x73a6f8) || !guest_readable(SET_ACTION_VT, 8) ||
-            !guest_readable(HBG_RETICLE_MODE, 16) || !guest_readable(HBG_MUZZLE_POS, 8) ||
-            !guest_readable(HBG_AIM_ACT, 16)) continue;
-        if (U32(0x4e5bc4) != 0xe3a02030 || U32(0x4e5bd8) != 0xeafe7580 ||
-            U32(0x73a6f8) != 0xe19400b5 || U32(0x480898) != 0xe5801000 ||
-            U32(0x47f718) != 0xe7840001 || U32(0x4a1794) != 0x07842000 ||
-            U32(0xb55aa0) != 0xed882a10 || U32(0xb55aa8) != 0xed881a12 ||
-            U32(0x226e84) != 0xe92d48f0 || U32(0x226e88) != 0xed2d8b10 ||
-            U32(0x4ab670) != 0xe92d47f0 || U32(0x4ab674) != 0xe24dd018 ||
-            U32(0x138bb1c) != 0xe92d4830 || U32(0x138bb20) != 0xe1a05000 ||
-            U32(0x138bb24) != 0xebc45825 || U32(0x138bb28) != 0xe3a04001 ||
-            U32(0x13891fc) != 0xe92d4ff0 || U32(0x1389200) != 0xe24dd004 ||
-            U32(0x138b238) != 0xe92d4070 || U32(0x138b23c) != 0xe24dd008 ||
-            U32(0x138b240) != 0xe1a04000 || U32(0x138b244) != 0xe1a05001) break;
+        int r = sym_resolve_guest_once(host ? host->log : NULL);
+        if (r == 0) continue;
+        if (r < 0) break;
+
+        hooks[0]  = (StrafeHookEntry){SET_ACTION,       set_action,    "riseaim:strafe_stop"};
+        hooks[1]  = (StrafeHookEntry){SET_ACTION_VT,    set_action_vt, "riseaim:roll_dir"};
+        hooks[2]  = (StrafeHookEntry){AIM_TURN,         aim_turn,      "riseaim:strafe_mode"};
+        hooks[3]  = (StrafeHookEntry){STICK_HEADING,    stick_heading, "riseaim:strafe_heading"};
+        hooks[4]  = (StrafeHookEntry){ROOT_MOTION,      root_motion,   "riseaim:strafe_motion"};
+        hooks[5]  = (StrafeHookEntry){ANIM_MOTION,      anim_motion,   "riseaim:strafe_animation"};
+        hooks[6]  = (StrafeHookEntry){CAMERA_STICK,     camera_stick,  "riseaim:strafe_mouse"};
+        hooks[7]  = (StrafeHookEntry){AIM_CAMERA,       aim_camera,    "riseaim:strafe_aimcam"};
+        hooks[8]  = (StrafeHookEntry){HBG_RETICLE_MODE, reticle_mode,  "riseaim:reticle_mode"};
+        hooks[9]  = (StrafeHookEntry){HBG_MUZZLE_POS,   muzzle_pos,    "riseaim:muzzle_pos"};
+        hooks[10] = (StrafeHookEntry){HBG_AIM_ACT,      hbg_aim_act,   "riseaim:hbg_aim_act"};
+
+        bool all_dispatched = true;
+        for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) {
+            if (!hooks[i].pc || !lookup(hooks[i].pc)) {
+                all_dispatched = false;
+                break;
+            }
+        }
+        if (!all_dispatched) continue;
+
         install_snap();
         for (; installed < sizeof hooks / sizeof hooks[0]; ++installed) {
             uint32_t addr = register_hook(hooks[installed].name, hooks[installed].hook);
@@ -1363,7 +1336,10 @@ static DWORD WINAPI install(void *unused) {
         }
         if (installed == sizeof hooks / sizeof hooks[0]) {
             InterlockedExchange(&ready, 1);
-            host->log("[riseaim/strafe] installed aim_strafe=1\n");
+            host->log("[riseaim/strafe] installed aim_strafe=1 port=%s sig=%u/%u table=%u/%u\n",
+                      sym_effective_port(),
+                      (unsigned)g_riseaim_syms.sig_count, (unsigned)SYM_G_COUNT,
+                      (unsigned)g_riseaim_syms.table_count, (unsigned)SYM_G_COUNT);
             return 0;
         }
         break;
@@ -1373,7 +1349,7 @@ static DWORD WINAPI install(void *unused) {
 }
 
 void aim_strafe_start(const MhguHost *h, int enabled) {
-    if (!enabled || !h->module_dir || !h->port_version || strcmp(h->port_version, "0.20.3")) return;
+    if (!enabled || !h->module_dir || !sym_port_accepted()) return;
     char ini[1024];
     if (snprintf(ini, sizeof ini, "%s\\rise_aim.ini", h->module_dir) >= (int)sizeof ini) return;
     if ((int)GetPrivateProfileIntA("RiseAim", "aim_strafe", 1, ini) < 1) {
@@ -1406,14 +1382,14 @@ void aim_strafe_bind_mouse_readonly(void) {
 }
 
 bool aim_strafe_pending_counts(float *out) {
-    if (!image || !out) return false;
+    if (!g_riseaim_mousecam.bound || !out) return false;
     *out = RAW_X + TRAIL_X;
     return true;
 }
 
 uint32_t aim_strafe_cached_cam(void) {
     if (last_cam) return last_cam;
-    return image ? HOST_VALUE(uint32_t, 0xdba498) : 0;
+    return g_riseaim_mousecam.cam_ptr ? *g_riseaim_mousecam.cam_ptr : 0;
 }
 
 int aim_strafe_is_active(void) {

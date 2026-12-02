@@ -60,7 +60,7 @@ MHGU_ENGINE_MODULE_EXPORT bool mhgu_engine_module_entry(const MhguHost *host, Mh
     if (host->module_dir) {
         strncpy(g_dir, host->module_dir, sizeof g_dir - 1);
     }
-    logf("v1.1.2 · api=%u · port=%s · dir=%s\n",
+    logf("v1.1.3 · api=%u · port=%s · dir=%s\n",
          host->api, host->port_version ? host->port_version : "?", g_dir);
 
     // 读一个 ini key（阶段 1 会读 MaxTurnRateDeg / AimFOV / Sensitivity）

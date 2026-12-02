@@ -3,6 +3,7 @@
  * it. -DRISEAIM_RELEASE_INPUT builds the independent verification fixture.
  * Forge interprets the functions containing the four interior probes. */
 #include "engine_module_api.h"
+#include "sym_resolve.h"
 #include <windows.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -26,9 +27,11 @@ static bool readable(uint32_t a, size_t n) {
 /* The local slot used by camtrace, verified with the same local-player
  * predicate as input_view's player_update (guest 47bcd0). */
 static uint32_t local_player(void) {
-    if (!readable(0x1a8ca48u, 4) || !readable(0x1a85b58u, 4))
+    uint32_t gc_addr = g_riseaim_syms.game_ctx;
+    uint32_t pl_addr = g_riseaim_syms.players;
+    if (!gc_addr || !pl_addr || !readable(gc_addr, 4) || !readable(pl_addr, 4))
         return 0;
-    uint32_t gc = WORD(0x1a8ca48), players = WORD(0x1a85b58);
+    uint32_t gc = WORD(gc_addr), players = WORD(pl_addr);
     if (!heap(gc) || !heap(players) || !readable(gc + 0x30, 4) || !readable(players + 0x1c, 16))
         return 0;
     uint32_t slot = WORD(gc + 0x30);
@@ -343,7 +346,7 @@ bool riseaim_trace_start(const MhguHost *h) {
 #endif
     if (!frame_trace && (GetEnvironmentVariableA("MHGU_TRACE", flag, sizeof flag) != 1 || strcmp(flag, "1")))
         return true;
-    if (!h->port_version || strcmp(h->port_version, "0.20.3"))
+    if (!sym_port_accepted())
         return false;
     char ini[MAX_PATH];
     if (!h->module_dir ||
@@ -1246,7 +1249,7 @@ void riseaim_jump_trace_start(const MhguHost *h) {
     int trace_on_jump = (int)GetPrivateProfileIntA("RiseAim", "trace_on_jump", 0, ini);
     if (trace_always <= 0 && trace_on_jump <= 0)
         return;
-    if (!h->port_version || strcmp(h->port_version, "0.20.3") != 0)
+    if (!sym_port_accepted())
         return;
 
     HMODULE exe = GetModuleHandleW(NULL);
@@ -1543,7 +1546,7 @@ MHGU_ENGINE_MODULE_EXPORT bool mhgu_engine_module_entry(const MhguHost *h, MhguE
     char name[80], flag[4];
     if (GetEnvironmentVariableA("MHGU_RELEASE_INPUT", flag, sizeof flag) != 1 || strcmp(flag, "1"))
         return true;
-    if (!h->port_version || strcmp(h->port_version, "0.20.3"))
+    if (!sym_port_accepted())
         return false;
     HMODULE exe = GetModuleHandleW(NULL);
     add_mouse = (void *)GetProcAddress(exe, "mousecam_add");

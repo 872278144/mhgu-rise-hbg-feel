@@ -25,8 +25,12 @@
 #define ACTHOOK_CROSS_RIGHT   25
 #define ACTHOOK_FIELD_L3      26
 #define ACTHOOK_FIELD_R3      27
+#define ACTHOOK_PAUSE         28
+#define ACTHOOK_MAP           29
 #define ACTHOOK_WEAPON_R      30
 #define ACTHOOK_CROUCH        31
+#define ACTHOOK_ITEMBAR_RIGHT 32
+#define ACTHOOK_ITEMBAR_LEFT  33
 #define ACTHOOK_TOWN_INTERACT 38
 #define ACTHOOK_TOWN_CANCEL   39
 #define ACTHOOK_ART1          54

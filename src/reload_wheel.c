@@ -8,10 +8,11 @@
 #include "keymap.h"
 #include "leftdraw_fast.h"
 #include "pad_config.h"
+#include "sym_resolve.h"
 
 extern void riseaim_log(const char *fmt, ...);
 
-/* ---- Guest address space & 0.20.3 verified offsets ---- */
+/* ---- Guest address space & runtime-resolved offsets ---- */
 #define GUEST_BASE_U64 0x10000000000ull
 #define G2H_PTR(a)     ((void *)(uintptr_t)(GUEST_BASE_U64 + (uint32_t)(a)))
 #define G_LD8(a)       (*(const volatile uint8_t *)G2H_PTR(a))
@@ -20,10 +21,10 @@ extern void riseaim_log(const char *fmt, ...);
 #define G_ST8(a, v)    (*(volatile uint8_t *)G2H_PTR(a) = (uint8_t)(v))
 #define G_ST32(a, v)   (*(volatile uint32_t *)G2H_PTR(a) = (uint32_t)(v))
 
-#define G_SPLAYER_PTR    0x01A85B58u
-#define G_CONFIG_PTR     0x01A8CA48u
+#define G_SPLAYER_PTR    (g_riseaim_syms.players)
+#define G_CONFIG_PTR     (g_riseaim_syms.game_ctx)
 #define G_ITEM_TABLE_PTR 0x01A38D80u
-#define G_QUEST_PTR      0x01A38D28u
+#define G_QUEST_PTR      (g_riseaim_syms.quest)
 #define PL_DRAWN         0x114Cu
 #define PL_BG_PTR        0x13C4u
 #define PL_INPUT_HELD    0x13F4u
@@ -46,16 +47,16 @@ extern void riseaim_log(const char *fmt, ...);
 #define FN_BG_AMMO_ENTRY 0x002E19B8u
 #define FN_AMMO_IID_TO_AID 0x004793A4u
 #define FN_PL_CAN_AMMO   0x0047C7ECu
-#define FN_PL_NO_INPUT   0x0047ECCCu
+#define FN_PL_NO_INPUT   (g_riseaim_syms.fn_pl_no_input)
 #define PL_NO_INPUT_LR   0x004A7B80u
-#define FN_REQ_CLEAR     0x00485EC4u
+#define FN_REQ_CLEAR     (g_riseaim_syms.fn_req_clear)
 #define REQ_CLEAR_WIPE_LR 0x0047EE08u
 #define FN_AMMO_GET_SLOT 0x00487FECu
-#define FN_PLAYER_INIT   0x0049A498u
-#define FN_AMMO_ADD      0x004AD4F4u
-#define FN_AMMO_BAR      0x004FE318u
+#define FN_PLAYER_INIT   (g_riseaim_syms.fn_player_init)
+#define FN_AMMO_ADD      (g_riseaim_syms.fn_ammo_add)
+#define FN_AMMO_BAR      (g_riseaim_syms.fn_ammo_bar)
 #define FN_AMMO_NEXT     0x004FE6FCu
-#define FN_AMMO_SYNC     0x004FEC70u
+#define FN_AMMO_SYNC     (g_riseaim_syms.fn_ammo_sync)
 #define FN_AMMO_POUCH_CNT 0x004FFBA0u
 #define FN_QUEST_STATE   0x005A5ED0u
 #define VF_BAR_OPEN      0x25Cu
@@ -158,14 +159,12 @@ static int g_retry_from_sdl;
 
 /* host_input_event detour state */
 static fn_host_input_event g_hie_trampoline;
-static unsigned char *g_hie_target;
-static unsigned char g_hie_saved[21];
+static SymX64Detour g_hie_detour;
 static volatile LONG g_hie_installed;
 
 /* itembar_scroll detour state */
 static fn_itembar_scroll g_ibs_trampoline;
-static unsigned char *g_ibs_target;
-static unsigned char g_ibs_saved[16];
+static SymX64Detour g_ibs_detour;
 static volatile LONG g_ibs_installed;
 
 static int sane_guest(uint32_t a) {
@@ -844,11 +843,6 @@ static void hooked_host_input_event(const void *ev) {
 }
 
 #if defined(_WIN64)
-static const unsigned char k_hie_head[13] = {
-    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, /* push r15,r14,rsi,rdi,rbp,rbx */
-    0xB8, 0xC8, 0x21, 0x00, 0x00                    /* mov eax, 0x21c8 */
-};
-
 static int install_hie_hook(void) {
     if (g_hie_installed) return 1;
     HMODULE exe = GetModuleHandleA(NULL);
@@ -857,76 +851,22 @@ static int install_hie_hook(void) {
         riseaim_log("[riseaim/wheel] skip: host_input_event missing\n");
         return 0;
     }
-    if (memcmp(target, k_hie_head, 13) != 0 ||
-        target[13] != 0xE8 ||
-        target[18] != 0x48 || target[19] != 0x29 || target[20] != 0xC4) {
-        riseaim_log("[riseaim/wheel] skip: host_input_event prologue differs\n");
+    if (!sym_install_x64_detour("host_input_event", target, (const void *)hooked_host_input_event,
+                                14, &g_hie_detour, riseaim_log)) {
+        riseaim_log("[riseaim/wheel] skip: host_input_event detour failed\n");
         return 0;
     }
-
-    int32_t rel = 0;
-    memcpy(&rel, target + 14, 4);
-    uint64_t abs_chkstk = (uint64_t)(uintptr_t)(target + 18 + rel);
-    uint64_t abs_resume = (uint64_t)(uintptr_t)(target + 21);
-
-    unsigned char *tramp = (unsigned char *)VirtualAlloc(
-        NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (!tramp) {
-        riseaim_log("[riseaim/wheel] skip: VirtualAlloc failed\n");
-        return 0;
-    }
-
-    memcpy(tramp, k_hie_head, 13);
-    tramp[13] = 0xFF; tramp[14] = 0x15;
-    tramp[15] = 0x0D; tramp[16] = 0x00; tramp[17] = 0x00; tramp[18] = 0x00;
-    tramp[19] = 0x48; tramp[20] = 0x29; tramp[21] = 0xC4;
-    tramp[22] = 0xFF; tramp[23] = 0x25;
-    tramp[24] = 0x0C; tramp[25] = 0x00; tramp[26] = 0x00; tramp[27] = 0x00;
-    tramp[28] = tramp[29] = tramp[30] = tramp[31] = 0x90;
-    memcpy(tramp + 32, &abs_chkstk, 8);
-    memcpy(tramp + 40, &abs_resume, 8);
-
-    unsigned char patch[21];
-    uint64_t abs_hook = (uint64_t)(uintptr_t)hooked_host_input_event;
-    patch[0] = 0xFF; patch[1] = 0x25;
-    patch[2] = patch[3] = patch[4] = patch[5] = 0x00;
-    memcpy(patch + 6, &abs_hook, 8);
-    memset(patch + 14, 0x90, 7);
-
-    DWORD old = 0, ignore = 0;
-    if (!VirtualProtect(target, 21, PAGE_EXECUTE_READWRITE, &old)) {
-        VirtualFree(tramp, 0, MEM_RELEASE);
-        riseaim_log("[riseaim/wheel] skip: VirtualProtect failed err=%lu\n",
-                    (unsigned long)GetLastError());
-        return 0;
-    }
-
-    memcpy(g_hie_saved, target, 21);
-    g_hie_target = target;
-    g_hie_trampoline = (fn_host_input_event)(void *)tramp;
-    memcpy(target, patch, 21);
-    VirtualProtect(target, 21, old, &ignore);
-    FlushInstructionCache(GetCurrentProcess(), target, 21);
+    g_hie_trampoline = (fn_host_input_event)g_hie_detour.trampoline;
     g_hie_installed = 1;
     riseaim_log("[riseaim/wheel] host_input_event hook installed=%p\n", (void *)target);
     return 1;
 }
 
 static void remove_hie_hook(void) {
-    if (!g_hie_installed || !g_hie_target) return;
-    DWORD old = 0, ignore = 0;
-    if (VirtualProtect(g_hie_target, 21, PAGE_EXECUTE_READWRITE, &old)) {
-        memcpy(g_hie_target, g_hie_saved, 21);
-        VirtualProtect(g_hie_target, 21, old, &ignore);
-        FlushInstructionCache(GetCurrentProcess(), g_hie_target, 21);
-    }
+    if (!g_hie_installed) return;
+    sym_remove_x64_detour(&g_hie_detour, riseaim_log);
     g_hie_installed = 0;
 }
-
-static const unsigned char k_ibs_head[9] = {
-    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, /* push rsi; push rdi; sub rsp, 0x28 */
-    0x48, 0x8B, 0x3D                    /* mov rdi, [rip+disp32] */
-};
 
 static int install_ibs_hook(void) {
     if (g_ibs_installed) return 1;
@@ -936,73 +876,20 @@ static int install_ibs_hook(void) {
         riseaim_log("[riseaim/wheel] skip: itembar_scroll missing\n");
         return 0;
     }
-    if (memcmp(target, k_ibs_head, 9) != 0 ||
-        target[13] != 0x48 || target[14] != 0x85 || target[15] != 0xFF) {
-        riseaim_log("[riseaim/wheel] skip: itembar_scroll prologue differs\n");
+    if (!sym_install_x64_detour("itembar_scroll", target, (const void *)hooked_itembar_scroll,
+                                14, &g_ibs_detour, riseaim_log)) {
+        riseaim_log("[riseaim/wheel] skip: itembar_scroll detour failed\n");
         return 0;
     }
-
-    int32_t disp = 0;
-    memcpy(&disp, target + 9, 4);
-    uint64_t abs_seen_ptr = (uint64_t)(uintptr_t)(target + 13 + disp);
-    uint64_t abs_resume = (uint64_t)(uintptr_t)(target + 16);
-
-    unsigned char *tramp = (unsigned char *)VirtualAlloc(
-        NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (!tramp) {
-        riseaim_log("[riseaim/wheel] skip: itembar_scroll VirtualAlloc failed\n");
-        return 0;
-    }
-
-    /* 0x00..0x05: push rsi; push rdi; sub rsp, 0x28 */
-    memcpy(tramp, k_ibs_head, 6);
-    /* 0x06..0x0F: movabs rdi, abs_seen_ptr */
-    tramp[6] = 0x48; tramp[7] = 0xBF;
-    memcpy(tramp + 8, &abs_seen_ptr, 8);
-    /* 0x10..0x12: mov rdi, [rdi] */
-    tramp[16] = 0x48; tramp[17] = 0x8B; tramp[18] = 0x3F;
-    /* 0x13..0x15: test rdi, rdi */
-    tramp[19] = 0x48; tramp[20] = 0x85; tramp[21] = 0xFF;
-    /* 0x16..0x1B: jmp qword ptr [rip + 0] */
-    tramp[22] = 0xFF; tramp[23] = 0x25;
-    tramp[24] = tramp[25] = tramp[26] = tramp[27] = 0x00;
-    /* 0x1C..0x23: target + 16 */
-    memcpy(tramp + 28, &abs_resume, 8);
-
-    unsigned char patch[16];
-    uint64_t abs_hook = (uint64_t)(uintptr_t)hooked_itembar_scroll;
-    patch[0] = 0xFF; patch[1] = 0x25;
-    patch[2] = patch[3] = patch[4] = patch[5] = 0x00;
-    memcpy(patch + 6, &abs_hook, 8);
-    patch[14] = patch[15] = 0x90;
-
-    DWORD old = 0, ignore = 0;
-    if (!VirtualProtect(target, 16, PAGE_EXECUTE_READWRITE, &old)) {
-        VirtualFree(tramp, 0, MEM_RELEASE);
-        riseaim_log("[riseaim/wheel] skip: itembar_scroll VirtualProtect failed err=%lu\n",
-                    (unsigned long)GetLastError());
-        return 0;
-    }
-
-    memcpy(g_ibs_saved, target, 16);
-    g_ibs_target = target;
-    g_ibs_trampoline = (fn_itembar_scroll)(void *)tramp;
-    memcpy(target, patch, 16);
-    VirtualProtect(target, 16, old, &ignore);
-    FlushInstructionCache(GetCurrentProcess(), target, 16);
+    g_ibs_trampoline = (fn_itembar_scroll)g_ibs_detour.trampoline;
     g_ibs_installed = 1;
     riseaim_log("[riseaim/wheel] itembar_scroll hook installed=%p\n", (void *)target);
     return 1;
 }
 
 static void remove_ibs_hook(void) {
-    if (!g_ibs_installed || !g_ibs_target) return;
-    DWORD old = 0, ignore = 0;
-    if (VirtualProtect(g_ibs_target, 16, PAGE_EXECUTE_READWRITE, &old)) {
-        memcpy(g_ibs_target, g_ibs_saved, 16);
-        VirtualProtect(g_ibs_target, 16, old, &ignore);
-        FlushInstructionCache(GetCurrentProcess(), g_ibs_target, 16);
-    }
+    if (!g_ibs_installed) return;
+    sym_remove_x64_detour(&g_ibs_detour, riseaim_log);
     g_ibs_installed = 0;
 }
 #else
@@ -1030,6 +917,9 @@ static int try_install_one_hle(uint32_t guest_fn, const char *name,
 static void try_install_ammo_hook(void) {
     if (!p_dispatch_lookup || !p_hle_register || !p_fnhook_set_outer ||
         !p_fnhook_call_next || !p_guest_call) {
+        return;
+    }
+    if (sym_resolve_guest_once(riseaim_log) <= 0) {
         return;
     }
     if (!g_ammo_hook_installed &&

@@ -22,6 +22,6 @@ findstr /x /c:"riseaim" "%ROOT%\engine_modules\enabled.txt" >nul 2>&1
 if errorlevel 1 echo riseaim>> "%ROOT%\engine_modules\enabled.txt"
 echo.
 echo Installed to %DST%
-echo Start the game, then check log.txt for:  [riseaim] v1.0.4
+echo Start the game, then check log.txt for:  [riseaim] v1.1.3
 echo.
 pause

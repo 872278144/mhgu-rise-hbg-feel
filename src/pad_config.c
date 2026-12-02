@@ -1,5 +1,6 @@
 #include "pad_config.h"
 #include "act_hook.h"
+#include "sym_resolve.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -8,6 +9,22 @@
 #include <windows.h>
 
 extern void riseaim_log(const char *fmt, ...);
+
+#define GUEST_BASE_U64 0x10000000000ull
+#define G2H_PTR(a) ((uintptr_t)(GUEST_BASE_U64 + (uint64_t)(a)))
+#define G_LD8(a)   (*(const volatile uint8_t *)G2H_PTR(a))
+#define G_LD32(a)  (*(const volatile uint32_t *)G2H_PTR(a))
+
+#define OPT_MINUS_SWAP 0x43FBu
+#define OPT_CTRL_TYPE  0x446Cu
+#define OPT_PLUS_ACT   0x446Du
+#define OPT_LR_ACT     0x446Eu
+#define OPT_RSTICK_ACT 0x446Fu
+
+#define GCTX_TCAM_CTRL 0x06Fu
+#define GCTX_TCAM_ACT  0x070u
+#define GCTX_TERRAIN   0x071u
+#define GCTX_BLOOM     0x074u
 
 /* SDL3 SDL_GamepadButton physical indices */
 #define SDL_PAD_SOUTH 0
@@ -127,31 +144,51 @@ typedef struct PadActMeta {
 } PadActMeta;
 
 static const PadActMeta k_actions[PAD_ACT_COUNT] = {
-    [PAD_ACT_AIM]        = {"pad_aim",        "瞄准",      PAD_BTN_LT, PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_SHOOT]      = {"pad_shoot",      "射击",      PAD_BTN_RT, PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_SHEATHE]    = {"pad_sheathe",    "收刀",      PAD_BTN_X,  PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_RELOAD]     = {"pad_reload",     "装填",      PAD_BTN_Y,  PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_DODGE]      = {"pad_dodge",      "翻滚",      PAD_BTN_A,  PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_INTERACT]   = {"pad_interact",   "交互/确定", PAD_BTN_B,  PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_CROUCH]     = {"pad_crouch",     "蹲射",      PAD_BTN_B,  PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_SNEAK]      = {"pad_sneak",      "蹲下",      PAD_BTN_L3, PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_LOCK]       = {"pad_lock",       "锁定",      PAD_BTN_R3, PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_FUNC]       = {"pad_func",       "功能键",    PAD_BTN_LB, PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_RUN]        = {"pad_run",        "奔跑",      PAD_BTN_RB, PAD_BTN_NONE, PAD_BTN_NONE},
-    [PAD_ACT_AMMO_UP]    = {"pad_ammo_up",    "切弹药上",  PAD_BTN_Y,  PAD_BTN_FUNC, PAD_BTN_NONE},
-    [PAD_ACT_AMMO_DOWN]  = {"pad_ammo_down",  "切弹药下",  PAD_BTN_A,  PAD_BTN_FUNC, PAD_BTN_NONE},
-    [PAD_ACT_ITEM_LEFT]  = {"pad_item_left",  "切道具左",  PAD_BTN_X,  PAD_BTN_FUNC, PAD_BTN_NONE},
-    [PAD_ACT_ITEM_RIGHT] = {"pad_item_right", "切道具右",  PAD_BTN_B,  PAD_BTN_FUNC, PAD_BTN_NONE},
-    [PAD_ACT_ART1]       = {"pad_art1",       "狩技1",     PAD_BTN_X,  PAD_BTN_RB,   PAD_BTN_NONE},
-    [PAD_ACT_ART2]       = {"pad_art2",       "狩技2",     PAD_BTN_Y,  PAD_BTN_RB,   PAD_BTN_NONE},
-    [PAD_ACT_ART3]       = {"pad_art3",       "狩技3",     PAD_BTN_B,  PAD_BTN_RB,   PAD_BTN_NONE},
+    [PAD_ACT_AIM]        = {"pad_aim",        "瞄准",      PAD_BTN_LT,   PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_SHOOT]      = {"pad_shoot",      "射击",      PAD_BTN_RT,   PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_SHEATHE]    = {"pad_sheathe",    "收刀",      PAD_BTN_X,    PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_RELOAD]     = {"pad_reload",     "装填",      PAD_BTN_Y,    PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_DODGE]      = {"pad_dodge",      "翻滚",      PAD_BTN_A,    PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_INTERACT]   = {"pad_interact",   "交互/确定", PAD_BTN_B,    PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_CROUCH]     = {"pad_crouch",     "蹲射",      PAD_BTN_B,    PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_SNEAK]      = {"pad_sneak",      "蹲下",      PAD_BTN_L3,   PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_LOCK]       = {"pad_lock",       "锁定",      PAD_BTN_R3,   PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_FUNC]       = {"pad_func",       "功能键",    PAD_BTN_LB,   PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_RUN]        = {"pad_run",        "奔跑",      PAD_BTN_RB,   PAD_BTN_NONE, PAD_BTN_NONE},
+    [PAD_ACT_AMMO_UP]    = {"pad_ammo_up",    "切弹药上",  PAD_BTN_Y,    PAD_BTN_FUNC, PAD_BTN_NONE},
+    [PAD_ACT_AMMO_DOWN]  = {"pad_ammo_down",  "切弹药下",  PAD_BTN_A,    PAD_BTN_FUNC, PAD_BTN_NONE},
+    [PAD_ACT_ITEM_LEFT]  = {"pad_item_left",  "切道具左",  PAD_BTN_X,    PAD_BTN_FUNC, PAD_BTN_NONE},
+    [PAD_ACT_ITEM_RIGHT] = {"pad_item_right", "切道具右",  PAD_BTN_B,    PAD_BTN_FUNC, PAD_BTN_NONE},
+    [PAD_ACT_ART1]       = {"pad_art1",       "狩技1",     PAD_BTN_X,    PAD_BTN_RB,   PAD_BTN_NONE},
+    [PAD_ACT_ART2]       = {"pad_art2",       "狩技2",     PAD_BTN_Y,    PAD_BTN_RB,   PAD_BTN_NONE},
+    [PAD_ACT_ART3]       = {"pad_art3",       "狩技3",     PAD_BTN_B,    PAD_BTN_RB,   PAD_BTN_NONE},
+    [PAD_ACT_CHAT]       = {"pad_chat",       "聊天(可选)",PAD_BTN_NONE, PAD_BTN_NONE, PAD_BTN_NONE},
 };
+
+static const char k_default_riseaim_header[] =
+    "[RiseAim]\n"
+    "Enabled=1\n"
+    "ProbeOnly=0\n"
+    "ProbeIntervalMs=250\n"
+    "MaxTurnRateDeg=0\n"
+    "Sensitivity=1.0\n"
+    "AimFOV=1.12\n"
+    "\n"
+    "aim_strafe=1\n"
+    "aim_snap_cap=180\n"
+    "trace_on_jump=0\n"
+    "trace_always=0\n"
+    "; trace_dir=%LOCALAPPDATA%\\MHGU\n"
+    "\n";
 
 static SRWLOCK g_pad_lock = SRWLOCK_INIT;
 static PadConfig g_cfg;
+static RiseGameOpts g_gameopts;
+static int g_gameopts_logged;
 static char g_ini_path[MAX_PATH];
 static WIN32_FILE_ATTRIBUTE_DATA g_last_attr;
 static int g_last_attr_valid;
+static volatile LONG g_ini_deleted;
 
 static void norm_tok(const char *src, char *dst, size_t sz) {
     size_t n = 0;
@@ -169,6 +206,28 @@ static char *trim_s(char *s) {
     size_t len = strlen(s);
     while (len > 0 && isspace((unsigned char)s[len - 1])) s[--len] = '\0';
     return s;
+}
+
+static int is_dpad_btn(PadButton b) {
+    return b == PAD_BTN_DPAD_UP || b == PAD_BTN_DPAD_DOWN ||
+           b == PAD_BTN_DPAD_LEFT || b == PAD_BTN_DPAD_RIGHT;
+}
+
+static int is_face_btn(PadButton b) {
+    return b == PAD_BTN_A || b == PAD_BTN_B || b == PAD_BTN_X || b == PAD_BTN_Y;
+}
+
+static int guest_readable_pc(uint32_t addr, size_t n) {
+    MEMORY_BASIC_INFORMATION mbi;
+    uintptr_t p = G2H_PTR(addr);
+    if (!VirtualQuery((const void *)p, &mbi, sizeof mbi)) return 0;
+    if (mbi.State != MEM_COMMIT) return 0;
+    if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) return 0;
+    return p + n <= (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+}
+
+static int sane_guest_pc(uint32_t a) {
+    return a >= 0x08000000u && a < 0xF0000000u && (a & 3u) == 0u;
 }
 
 int pad_button_to_act_code(PadButton b) {
@@ -282,6 +341,7 @@ void pad_config_format_action(const PadConfig *cfg, PadAction a, char *buf, size
 void pad_config_defaults(PadConfig *cfg) {
     if (!cfg) return;
     memset(cfg, 0, sizeof *cfg);
+    cfg->ini_version = PAD_INI_VERSION;
     cfg->enabled = 1;
     for (int a = 0; a < PAD_ACT_COUNT; a++) {
         cfg->keys[a][0] = k_actions[a].def1;
@@ -320,7 +380,6 @@ static PadButton resolve_mod_phys(const PadConfig *cfg, PadButton m) {
 
 static int check_conflicts_ex(const PadConfig *cfg, PadAction *out_a, PadAction *out_b,
                               PadButton *out_btn, PadButton *out_mod) {
-    /* First reject any chord whose resolved modifier equals its trigger key (e.g., FUNC+LB when pad_func=LB) */
     for (int i = 0; i < PAD_ACT_COUNT; i++) {
         for (int si = 0; si < 2; si++) {
             PadButton bi = cfg->keys[i][si];
@@ -381,12 +440,12 @@ static int parse_slot_token(const char *tok, PadButton *out_btn, PadButton *out_
     if (!plus) {
         PadButton pb = PAD_BTN_NONE;
         if (!pad_button_parse(buf, &pb)) return 0;
-        if (pb == PAD_BTN_FUNC) return 0; /* FUNC alone is invalid; must be FUNC+<btn> */
+        if (pb == PAD_BTN_FUNC) return 0;
         *out_btn = pb;
         *out_mod = PAD_BTN_NONE;
         return 1;
     }
-    if (strchr(plus + 1, '+')) return 0; /* >2 keys in chord unsupported */
+    if (strchr(plus + 1, '+')) return 0;
     *plus = '\0';
     char *p1 = trim_s(buf);
     char *p2 = trim_s(plus + 1);
@@ -415,6 +474,7 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
                           PadConfig *out) {
     PadConfig parsed;
     pad_config_defaults(&parsed);
+    parsed.ini_version = 0; /* 0 = absent in file */
 
     PadConfig safe_base;
     if (fallback) {
@@ -422,6 +482,11 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
     } else {
         pad_config_defaults(&safe_base);
     }
+
+    int saw_gamepad_sec = 0;
+    int saw_pad_walk = 0;
+    int saw_legacy_run_l3 = 0;
+    int saw_legacy_dpad_switch = 0;
 
     if (ini_text && ini_text[0]) {
         char *copy = _strdup(ini_text);
@@ -440,6 +505,7 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
                         char sec[64];
                         norm_tok(s + 1, sec, sizeof sec);
                         in_gamepad = (strcmp(sec, "gamepad") == 0);
+                        if (in_gamepad) saw_gamepad_sec = 1;
                     }
                     continue;
                 }
@@ -458,6 +524,10 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
 
                 char knorm[64];
                 norm_tok(key, knorm, sizeof knorm);
+                if (strcmp(knorm, "iniversion") == 0) {
+                    parsed.ini_version = atoi(val);
+                    continue;
+                }
                 if (strcmp(knorm, "enabled") == 0 || strcmp(knorm, "enable") == 0) {
                     parsed.enabled = (atoi(val) != 0) ? 1 : 0;
                     continue;
@@ -480,9 +550,12 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
                     }
                     continue;
                 }
-
                 if (strcmp(knorm, "padwalk") == 0) {
-                    riseaim_log("[riseaim/pad] note: legacy key 'pad_walk' ignored (slow walk uses native stick tilt)\n");
+                    saw_pad_walk = 1;
+                    continue;
+                }
+                if (strcmp(knorm, "padfollowgameopts") == 0) {
+                    /* Ignored cleanly in takeover mode */
                     continue;
                 }
 
@@ -556,11 +629,22 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
                     parsed.combo[act][0] = PAD_BTN_NONE;
                     parsed.combo[act][1] = PAD_BTN_NONE;
                 } else {
-                    /* All tokens invalid: retain default keys rather than breaking/crashing */
                     parsed.keys[act][0] = k_actions[act].def1;
                     parsed.keys[act][1] = k_actions[act].def2;
                     parsed.combo[act][0] = k_actions[act].def_mod1;
                     parsed.combo[act][1] = PAD_BTN_NONE;
+                }
+
+                /* Detect legacy v1.1.0 / v1.1.1 signatures */
+                if (act == PAD_ACT_RUN &&
+                    ((parsed.keys[act][0] == PAD_BTN_L3 && parsed.combo[act][0] == PAD_BTN_NONE) ||
+                     (parsed.keys[act][1] == PAD_BTN_L3 && parsed.combo[act][1] == PAD_BTN_NONE))) {
+                    saw_legacy_run_l3 = 1;
+                }
+                if ((act == PAD_ACT_AMMO_UP || act == PAD_ACT_AMMO_DOWN ||
+                     act == PAD_ACT_ITEM_LEFT || act == PAD_ACT_ITEM_RIGHT) &&
+                    is_dpad_btn(parsed.keys[act][0]) && parsed.combo[act][0] == PAD_BTN_NONE) {
+                    saw_legacy_dpad_switch = 1;
                 }
             }
             free(copy);
@@ -568,6 +652,29 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
     }
 
     parsed.has_menu_pos = (parsed.has_menu_pos == 3) ? 1 : 0;
+
+    /* Auto-migrate legacy v1.1.0/v1.1.1 configs (ini_version < 3) to v1.1.3 Rise defaults */
+    if (saw_gamepad_sec && parsed.ini_version < PAD_INI_VERSION &&
+        (saw_pad_walk || saw_legacy_run_l3 || saw_legacy_dpad_switch ||
+         (parsed.ini_version > 0 && parsed.ini_version < PAD_INI_VERSION))) {
+        int keep_en = parsed.enabled;
+        int keep_has_pos = parsed.has_menu_pos;
+        int keep_x = parsed.menu_pos_x;
+        int keep_y = parsed.menu_pos_y;
+        pad_config_defaults(&parsed);
+        parsed.enabled = keep_en;
+        parsed.has_menu_pos = keep_has_pos;
+        parsed.menu_pos_x = keep_x;
+        parsed.menu_pos_y = keep_y;
+        parsed.ini_version = PAD_INI_VERSION;
+        parsed.migrated_from_legacy = 1;
+        snprintf(parsed.status_msg, sizeof parsed.status_msg,
+                 "已自动迁移旧版键位至 v1.1.3 崛起默认 (ini_version=%d)", PAD_INI_VERSION);
+        riseaim_log("[riseaim/pad] migrated v1.1.0 keys -> v1.1.3 defaults (ini_version=%d pad_walk=%d run_l3=%d dpad_sw=%d)\n",
+                    PAD_INI_VERSION, saw_pad_walk, saw_legacy_run_l3, saw_legacy_dpad_switch);
+    } else if (parsed.ini_version < PAD_INI_VERSION) {
+        parsed.ini_version = PAD_INI_VERSION;
+    }
 
     PadAction ca = PAD_ACT_AIM, cb = PAD_ACT_AIM;
     PadButton cbtn = PAD_BTN_NONE, cmod = PAD_BTN_NONE;
@@ -602,22 +709,33 @@ size_t pad_config_format_section(const PadConfig *cfg, char *buf, size_t sz) {
     if (!buf || !sz) return 0;
     size_t pos = 0;
     int w = snprintf(buf + pos, sz - pos,
-                     "[Gamepad]\r\nenabled=%d\r\n",
-                     cfg ? cfg->enabled : 1);
+                     "[Gamepad]\nini_version=%d\nenabled=%d\n",
+                     PAD_INI_VERSION, cfg ? cfg->enabled : 1);
     if (w > 0) pos += (size_t)w;
     for (int a = 0; a < PAD_ACT_COUNT && pos + 1 < sz; a++) {
         char v[64];
         pad_config_format_action(cfg, (PadAction)a, v, sizeof v);
-        w = snprintf(buf + pos, sz - pos, "%s=%s\r\n", k_actions[a].ini_key, v);
+        w = snprintf(buf + pos, sz - pos, "%s=%s\n", k_actions[a].ini_key, v);
         if (w > 0) pos += (size_t)w;
     }
     if (cfg && cfg->has_menu_pos && pos + 1 < sz) {
         w = snprintf(buf + pos, sz - pos,
-                     "menu_pos_x=%d\r\nmenu_pos_y=%d\r\n",
+                     "menu_pos_x=%d\nmenu_pos_y=%d\n",
                      cfg->menu_pos_x, cfg->menu_pos_y);
         if (w > 0) pos += (size_t)w;
     }
     return pos;
+}
+
+size_t pad_config_format_full_default_ini(char *buf, size_t sz) {
+    if (!buf || !sz) return 0;
+    PadConfig def;
+    pad_config_defaults(&def);
+    size_t hlen = strlen(k_default_riseaim_header);
+    if (hlen >= sz) return 0;
+    memcpy(buf, k_default_riseaim_header, hlen);
+    size_t slen = pad_config_format_section(&def, buf + hlen, sz - hlen);
+    return hlen + slen;
 }
 
 static char *read_file_text(const char *path) {
@@ -652,13 +770,27 @@ static void refresh_attr_locked(void) {
     g_last_attr_valid = GetFileAttributesExA(g_ini_path, GetFileExInfoStandard, &g_last_attr) ? 1 : 0;
 }
 
+static int write_full_default_ini_locked(void) {
+    if (!g_ini_path[0]) return 0;
+    char full[4096];
+    size_t n = pad_config_format_full_default_ini(full, sizeof full);
+    if (n == 0) return 0;
+    FILE *f = fopen(g_ini_path, "wb");
+    if (!f) return 0;
+    size_t wr = fwrite(full, 1, n, f);
+    fclose(f);
+    InterlockedExchange(&g_ini_deleted, 0);
+    refresh_attr_locked();
+    return wr == n;
+}
+
 static int save_ini_locked(const PadConfig *cfg) {
     if (!g_ini_path[0]) return 0;
     char section[2048];
     pad_config_format_section(cfg, section, sizeof section);
 
     char *old = read_file_text(g_ini_path);
-    size_t out_cap = (old ? strlen(old) : 0) + sizeof section + 128;
+    size_t out_cap = (old ? strlen(old) : strlen(k_default_riseaim_header)) + sizeof section + 128;
     char *out = (char *)malloc(out_cap);
     if (!out) {
         free(old);
@@ -713,15 +845,17 @@ static int save_ini_locked(const PadConfig *cfg) {
             p = next;
         }
         free(old);
+    } else {
+        size_t hlen = strlen(k_default_riseaim_header);
+        memcpy(out + pos, k_default_riseaim_header, hlen);
+        pos += hlen;
     }
 
     if (!replaced) {
         if (pos > 0 && out[pos - 1] != '\n') {
-            out[pos++] = '\r';
             out[pos++] = '\n';
         }
-        if (pos > 0) {
-            out[pos++] = '\r';
+        if (pos > 1 && !(out[pos - 1] == '\n' && out[pos - 2] == '\n')) {
             out[pos++] = '\n';
         }
         size_t slen = strlen(section);
@@ -737,14 +871,247 @@ static int save_ini_locked(const PadConfig *cfg) {
     size_t wr = fwrite(out, 1, pos, f);
     fclose(f);
     free(out);
+    InterlockedExchange(&g_ini_deleted, 0);
     refresh_attr_locked();
     return wr == pos;
 }
 
+/* ---- Game Options & Ownership Evaluation ---- */
+
+int pad_gameopts_compute_dpad_is_cam(uint8_t ctrl_type, uint8_t rstick_act) {
+    switch (ctrl_type) {
+    case 0: return rstick_act != 0 ? 1 : 0; /* Type 1: default 0=arts, 1=camera */
+    case 1: return rstick_act == 0 ? 1 : 0; /* Type 2: default 0=camera */
+    case 2: return 1;                       /* Type 3: always camera */
+    case 3: return rstick_act == 0 ? 1 : 0; /* Type 4: default 0=camera, 1=arts */
+    default: return 0;
+    }
+}
+
+static const char *terrain_label(uint8_t v) {
+    switch (v) {
+    case 0: return "OFF";
+    case 1: return "半自动";
+    case 2: return "自动";
+    default: return "类型";
+    }
+}
+
+void pad_eval_ownership(const PadConfig *cfg, const RiseGameOpts *opts,
+                        RiseOwnership *out, int log_overrides) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+
+    PadConfig def;
+    if (!cfg) {
+        pad_config_defaults(&def);
+        cfg = &def;
+    }
+    RiseGameOpts def_opts;
+    if (!opts) {
+        memset(&def_opts, 0, sizeof def_opts);
+        opts = &def_opts;
+    }
+
+    int taken = 0;
+    /* 1..9 core individual actions */
+    static const PadAction k_indiv[] = {
+        PAD_ACT_AIM, PAD_ACT_SHOOT, PAD_ACT_SHEATHE, PAD_ACT_RELOAD,
+        PAD_ACT_DODGE, PAD_ACT_INTERACT, PAD_ACT_CROUCH, PAD_ACT_SNEAK,
+        PAD_ACT_LOCK, PAD_ACT_ART1, PAD_ACT_ART2, PAD_ACT_ART3, PAD_ACT_RUN
+    };
+    for (size_t i = 0; i < sizeof k_indiv / sizeof k_indiv[0]; i++) {
+        if (cfg->keys[k_indiv[i]][0] != PAD_BTN_NONE) taken++;
+    }
+    /* Function combo group counts as 1 item in the 14-item summary */
+    if (cfg->keys[PAD_ACT_FUNC][0] != PAD_BTN_NONE ||
+        cfg->keys[PAD_ACT_AMMO_UP][0] != PAD_BTN_NONE ||
+        cfg->keys[PAD_ACT_AMMO_DOWN][0] != PAD_BTN_NONE ||
+        cfg->keys[PAD_ACT_ITEM_LEFT][0] != PAD_BTN_NONE ||
+        cfg->keys[PAD_ACT_ITEM_RIGHT][0] != PAD_BTN_NONE) {
+        taken++;
+    }
+    int chat_bound = (cfg->keys[PAD_ACT_CHAT][0] != PAD_BTN_NONE);
+    if (chat_bound) taken++;
+    out->taken_count = taken;
+
+    int dpad_cam = opts->valid ? opts->dpad_is_cam : 0;
+    const char *dpad_cn = dpad_cam ? "视角" : "狩技";
+    const char *dpad_en = dpad_cam ? "camera" : "arts";
+    const char *chat_key = (opts->valid && opts->ctrl_type == 1) ? "-" :
+                           (opts->valid && opts->lr_act != 0) ? "R" : "ZR";
+
+    snprintf(out->taken_ui, sizeof out->taken_ui,
+             "接管控件：%d 项（瞄准/射击/收刀/装填/翻滚/交互/蹲射/蹲下/锁定/功能键组合/狩技1-3/奔跑%s）",
+             taken, chat_bound ? "/聊天" : "");
+
+    if (!chat_bound) {
+        snprintf(out->native_kept_ui, sizeof out->native_kept_ui,
+                 "保留原生：聊天(%s)、方向键(%s)、+键、L/R键", chat_key, dpad_cn);
+        snprintf(out->native_kept_log, sizeof out->native_kept_log,
+                 "chat(%s),dpad(%s),pluskey,lrkey", chat_key, dpad_en);
+    } else {
+        snprintf(out->native_kept_ui, sizeof out->native_kept_ui,
+                 "保留原生：方向键(%s)、+键、L/R键", dpad_cn);
+        snprintf(out->native_kept_log, sizeof out->native_kept_log,
+                 "dpad(%s),pluskey,lrkey", dpad_en);
+    }
+
+    if (opts->valid) {
+        snprintf(out->gameopt_log, sizeof out->gameopt_log,
+                 "操作类型=类型%u 十字键动作=%s 目标视角操作=类型%u 目标视角动作=类型%u 视角依地形调整=%s 光晕=%s +键动作=类型%u LR键动作=类型%u R摇杆动作=类型%u",
+                 (unsigned)(opts->ctrl_type + 1u), dpad_cn,
+                 (unsigned)(opts->target_cam_ctrl + 1u), (unsigned)(opts->target_cam_act + 1u),
+                 terrain_label(opts->cam_terrain), opts->bloom == 0u ? "ON" : "OFF",
+                 (unsigned)(opts->plus_act + 1u), (unsigned)(opts->lr_act + 1u),
+                 (unsigned)(opts->rstick_act + 1u));
+        snprintf(out->gameopt_ui, sizeof out->gameopt_ui,
+                 "游戏选项(只读)：操作类型=类型%u ｜ 方向键=%s ｜ 目标视角=类型%u/类型%u ｜ 地形=%s ｜ +键=类型%u ｜ L/R=类型%u ｜ R摇杆=类型%u",
+                 (unsigned)(opts->ctrl_type + 1u), dpad_cn,
+                 (unsigned)(opts->target_cam_ctrl + 1u), (unsigned)(opts->target_cam_act + 1u),
+                 terrain_label(opts->cam_terrain),
+                 (unsigned)(opts->plus_act + 1u), (unsigned)(opts->lr_act + 1u),
+                 (unsigned)(opts->rstick_act + 1u));
+    } else {
+        snprintf(out->gameopt_log, sizeof out->gameopt_log, "waiting_guest_options");
+        snprintf(out->gameopt_ui, sizeof out->gameopt_ui, "游戏选项(只读)：等待进入游戏读取...");
+    }
+
+    /* Check user overrides against game native bindings (Mod always takes priority) */
+    for (int a = 0; a < PAD_ACT_COUNT; a++) {
+        for (int s = 0; s < 2; s++) {
+            PadButton k = cfg->keys[a][s];
+            PadButton m = cfg->combo[a][s];
+            if (k == PAD_BTN_NONE) continue;
+            PadButton pm = resolve_mod_phys(cfg, m);
+
+            /* 1. ZL (LT) + face button chord overlaps Type 3 native Hunter Arts (ZL+X/A/B) */
+            if (pm != PAD_BTN_NONE &&
+                ((pm == PAD_BTN_LT && is_face_btn(k)) || (k == PAD_BTN_LT && is_face_btn(pm)))) {
+                PadButton face = (pm == PAD_BTN_LT) ? k : pm;
+                if (!opts->valid || opts->ctrl_type == 2) {
+                    out->action_override[a] = 1;
+                    out->override_count++;
+                    snprintf(out->action_note[a], sizeof out->action_note[a],
+                             "已覆盖原生: arts(ZL+%s)（Mod优先）", pad_button_name(face));
+                    if (log_overrides) {
+                        riseaim_log("[riseaim/own] override native=arts(ZL+%s) action=%s\n",
+                                    pad_button_name(face), k_actions[a].ini_key);
+                        riseaim_log("[riseaim/pad] CONFLICT-GAMEOPT key=ZL+%s native=arts(ZL+%s) action=%s (mod takes priority)\n",
+                                    pad_button_name(face), pad_button_name(face), k_actions[a].ini_key);
+                    }
+                    break;
+                }
+            }
+
+            /* 2. Bare D-Pad overlaps native D-Pad Hunter Arts (Type 1) or Camera (Type 2/3) */
+            if (m == PAD_BTN_NONE && is_dpad_btn(k)) {
+                out->action_override[a] = 1;
+                out->override_count++;
+                snprintf(out->action_note[a], sizeof out->action_note[a],
+                         "已覆盖原生: %s(%s)（Mod优先）", dpad_cn, pad_button_name(k));
+                if (log_overrides) {
+                    riseaim_log("[riseaim/own] override native=%s(%s) action=%s\n",
+                                dpad_en, pad_button_name(k), k_actions[a].ini_key);
+                    riseaim_log("[riseaim/pad] CONFLICT-GAMEOPT key=%s native=%s action=%s (mod takes priority)\n",
+                                pad_button_name(k), dpad_en, k_actions[a].ini_key);
+                }
+                break;
+            }
+        }
+    }
+}
+
+int pad_gameopts_poll(RiseGameOpts *out) {
+    RiseGameOpts cur;
+    memset(&cur, 0, sizeof cur);
+
+    if (g_riseaim_syms.options && guest_readable_pc(g_riseaim_syms.options, 4) &&
+        g_riseaim_syms.game_ctx && guest_readable_pc(g_riseaim_syms.game_ctx, 4)) {
+        uint32_t opt = G_LD32(g_riseaim_syms.options);
+        uint32_t gc = G_LD32(g_riseaim_syms.game_ctx);
+        if (sane_guest_pc(opt) && sane_guest_pc(gc) &&
+            guest_readable_pc(opt + OPT_MINUS_SWAP, 1) &&
+            guest_readable_pc(opt + OPT_CTRL_TYPE, 4) &&
+            guest_readable_pc(gc + GCTX_TCAM_CTRL, 6)) {
+            cur.valid = 1;
+            cur.ctrl_type = G_LD8(opt + OPT_CTRL_TYPE);
+            cur.plus_act = G_LD8(opt + OPT_PLUS_ACT);
+            cur.lr_act = G_LD8(opt + OPT_LR_ACT);
+            cur.rstick_act = G_LD8(opt + OPT_RSTICK_ACT);
+            cur.minus_swap = G_LD8(opt + OPT_MINUS_SWAP);
+            cur.target_cam_ctrl = G_LD8(gc + GCTX_TCAM_CTRL);
+            cur.target_cam_act = G_LD8(gc + GCTX_TCAM_ACT);
+            cur.cam_terrain = G_LD8(gc + GCTX_TERRAIN);
+            cur.bloom = G_LD8(gc + GCTX_BLOOM);
+            cur.dpad_is_cam = pad_gameopts_compute_dpad_is_cam(cur.ctrl_type, cur.rstick_act);
+        }
+    }
+
+    if (!cur.valid) {
+        if (out) pad_gameopts_get(out);
+        return 0;
+    }
+
+    int first_log = 0;
+    int changed = 0;
+    uint8_t old_type = 0;
+    PadConfig cfg_snap;
+
+    AcquireSRWLockExclusive(&g_pad_lock);
+    if (!g_gameopts_logged) {
+        first_log = 1;
+        g_gameopts_logged = 1;
+        g_gameopts = cur;
+    } else if (memcmp(&g_gameopts, &cur, sizeof cur) != 0) {
+        changed = 1;
+        old_type = g_gameopts.ctrl_type;
+        g_gameopts = cur;
+    }
+    cfg_snap = g_cfg;
+    ReleaseSRWLockExclusive(&g_pad_lock);
+
+    if (first_log || changed) {
+        RiseOwnership own;
+        pad_eval_ownership(&cfg_snap, &cur, &own, 1);
+        if (changed && old_type != cur.ctrl_type) {
+            riseaim_log("[riseaim/gameopt] type %u -> %u, ownership summary updated\n",
+                        (unsigned)(old_type + 1u), (unsigned)(cur.ctrl_type + 1u));
+        }
+        riseaim_log("[riseaim/gameopt] %s\n", own.gameopt_log);
+        riseaim_log("[riseaim/own] taken=%d native_kept=%s\n", own.taken_count, own.native_kept_log);
+    }
+
+    if (out) *out = cur;
+    return 1;
+}
+
+void pad_gameopts_get(RiseGameOpts *out) {
+    if (!out) return;
+    AcquireSRWLockShared(&g_pad_lock);
+    *out = g_gameopts;
+    ReleaseSRWLockShared(&g_pad_lock);
+}
+
+void pad_gameopts_set_for_test(const RiseGameOpts *opts) {
+    AcquireSRWLockExclusive(&g_pad_lock);
+    if (opts) {
+        g_gameopts = *opts;
+        g_gameopts.dpad_is_cam = pad_gameopts_compute_dpad_is_cam(g_gameopts.ctrl_type, g_gameopts.rstick_act);
+        g_gameopts_logged = opts->valid ? 1 : 0;
+    } else {
+        memset(&g_gameopts, 0, sizeof g_gameopts);
+        g_gameopts_logged = 0;
+    }
+    ReleaseSRWLockExclusive(&g_pad_lock);
+}
+
+/* ---- Logging & Disk Lifecycle ---- */
+
 static void log_active_summary(const PadConfig *cfg, const char *tag) {
     char shoot_s[32], aim_s[32], sheathe_s[32], reload_s[32], dodge_s[32], interact_s[32], crouch_s[32];
     char sneak_s[32], lock_s[32], func_s[32], run_s[32];
-    char au_s[32], ad_s[32], il_s[32], ir_s[32], a1_s[32], a2_s[32], a3_s[32];
+    char au_s[32], ad_s[32], il_s[32], ir_s[32], a1_s[32], a2_s[32], a3_s[32], chat_s[32];
     pad_config_format_action(cfg, PAD_ACT_SHOOT, shoot_s, sizeof shoot_s);
     pad_config_format_action(cfg, PAD_ACT_AIM, aim_s, sizeof aim_s);
     pad_config_format_action(cfg, PAD_ACT_SHEATHE, sheathe_s, sizeof sheathe_s);
@@ -763,20 +1130,37 @@ static void log_active_summary(const PadConfig *cfg, const char *tag) {
     pad_config_format_action(cfg, PAD_ACT_ART1, a1_s, sizeof a1_s);
     pad_config_format_action(cfg, PAD_ACT_ART2, a2_s, sizeof a2_s);
     pad_config_format_action(cfg, PAD_ACT_ART3, a3_s, sizeof a3_s);
-    riseaim_log("[riseaim/pad] %s en=%d aim=%s shoot=%s sheathe=%s reload=%s dodge=%s interact=%s crouch=%s sneak=%s lock=%s func=%s run=%s\n",
-                tag, cfg->enabled, aim_s, shoot_s, sheathe_s, reload_s, dodge_s, interact_s, crouch_s,
-                sneak_s, lock_s, func_s, run_s);
-    riseaim_log("[riseaim/pad] %s ammo=%s/%s item=%s/%s arts=%s/%s/%s\n",
-                tag, au_s, ad_s, il_s, ir_s, a1_s, a2_s, a3_s);
+    pad_config_format_action(cfg, PAD_ACT_CHAT, chat_s, sizeof chat_s);
+    riseaim_log("[riseaim/pad] %s ver=%d en=%d aim=%s shoot=%s sheathe=%s reload=%s dodge=%s interact=%s crouch=%s sneak=%s lock=%s func=%s run=%s\n",
+                tag, cfg->ini_version, cfg->enabled, aim_s, shoot_s, sheathe_s, reload_s, dodge_s,
+                interact_s, crouch_s, sneak_s, lock_s, func_s, run_s);
+    riseaim_log("[riseaim/pad] %s ammo=%s/%s item=%s/%s arts=%s/%s/%s chat=%s\n",
+                tag, au_s, ad_s, il_s, ir_s, a1_s, a2_s, a3_s, chat_s);
 }
 
 static int load_from_disk_locked(int is_reload) {
     char *txt = read_file_text(g_ini_path);
+    int missing = (txt == NULL);
+    if (missing && !is_reload && g_ini_path[0]) {
+        pad_config_defaults(&g_cfg);
+        int gen = write_full_default_ini_locked();
+        riseaim_log("[riseaim/pad] generated default rise_aim.ini (ini_version=%d ok=%d)\n",
+                    PAD_INI_VERSION, gen);
+        log_active_summary(&g_cfg, "init");
+        return 1;
+    }
+
     PadConfig next;
     int ok = pad_config_parse_text(txt ? txt : "", &g_cfg, &next);
     free(txt);
     g_cfg = next;
-    refresh_attr_locked();
+
+    if (ok && g_cfg.migrated_from_legacy && g_ini_path[0]) {
+        save_ini_locked(&g_cfg);
+    } else {
+        refresh_attr_locked();
+    }
+
     if (!is_reload) {
         log_active_summary(&g_cfg, "init");
     } else if (ok) {
@@ -784,12 +1168,18 @@ static int load_from_disk_locked(int is_reload) {
     } else {
         riseaim_log("[riseaim/pad] hot-reload kept previous valid config due to conflict\n");
     }
+
+    if (ok && g_gameopts.valid) {
+        RiseOwnership own;
+        pad_eval_ownership(&g_cfg, &g_gameopts, &own, 1);
+    }
     return ok;
 }
 
 void pad_config_init_path(const char *ini_path) {
     AcquireSRWLockExclusive(&g_pad_lock);
     pad_config_defaults(&g_cfg);
+    InterlockedExchange(&g_ini_deleted, 0);
     if (ini_path && ini_path[0]) {
         snprintf(g_ini_path, sizeof g_ini_path, "%s", ini_path);
     } else {
@@ -807,8 +1197,16 @@ void pad_config_init(const char *module_dir) {
     pad_config_init_path(path);
 }
 
+const char *pad_config_ini_path(void) {
+    return g_ini_path;
+}
+
+int pad_config_is_deleted(void) {
+    return InterlockedCompareExchange(&g_ini_deleted, 0, 0) != 0;
+}
+
 int pad_config_poll_reload(void) {
-    if (!g_ini_path[0]) return 0;
+    if (!g_ini_path[0] || pad_config_is_deleted()) return 0;
     WIN32_FILE_ATTRIBUTE_DATA attr;
     if (!GetFileAttributesExA(g_ini_path, GetFileExInfoStandard, &attr)) return 0;
 
@@ -828,6 +1226,7 @@ int pad_config_poll_reload(void) {
 
 int pad_config_reload_now(void) {
     AcquireSRWLockExclusive(&g_pad_lock);
+    InterlockedExchange(&g_ini_deleted, 0);
     int ok = load_from_disk_locked(1);
     ReleaseSRWLockExclusive(&g_pad_lock);
     return ok;
@@ -899,6 +1298,7 @@ int pad_config_set_slot_combo(PadAction act, int slot, PadButton btn,
     if (slot == 1 && cand.keys[act][1] == PAD_BTN_NONE) {
         pad_config_format_slot(&cand, act, 0, vdesc, sizeof vdesc);
     }
+    cand.ini_version = PAD_INI_VERSION;
     cand.has_conflict = 0;
     cand.has_error = 0;
     cand.status_is_err = 0;
@@ -911,9 +1311,15 @@ int pad_config_set_slot_combo(PadAction act, int slot, PadButton btn,
                  "Applied in memory (INI write failed)");
         g_cfg.status_is_err = 1;
     }
+    RiseGameOpts opts_snap = g_gameopts;
     ReleaseSRWLockExclusive(&g_pad_lock);
+
     riseaim_log("[riseaim/pad] rebind %s slot=%d -> %s (saved=%d)\n",
                 k_actions[act].ini_key, slot, vdesc, saved);
+    if (opts_snap.valid) {
+        RiseOwnership own;
+        pad_eval_ownership(&cand, &opts_snap, &own, 1);
+    }
     return 1;
 }
 
@@ -924,6 +1330,7 @@ int pad_config_set_slot(PadAction act, int slot, PadButton btn,
 
 int pad_config_set_menu_pos(int x, int y, char *err_buf, size_t err_sz) {
     if (err_buf && err_sz) err_buf[0] = '\0';
+    if (pad_config_is_deleted()) return 0;
     AcquireSRWLockExclusive(&g_pad_lock);
     if (g_cfg.has_menu_pos && g_cfg.menu_pos_x == x && g_cfg.menu_pos_y == y) {
         ReleaseSRWLockExclusive(&g_pad_lock);
@@ -941,18 +1348,160 @@ int pad_config_set_menu_pos(int x, int y, char *err_buf, size_t err_sz) {
 int pad_config_reset_defaults(char *err_buf, size_t err_sz) {
     if (err_buf && err_sz) err_buf[0] = '\0';
     AcquireSRWLockExclusive(&g_pad_lock);
-    int keep_pos = g_cfg.has_menu_pos;
-    int keep_x = g_cfg.menu_pos_x;
-    int keep_y = g_cfg.menu_pos_y;
     pad_config_defaults(&g_cfg);
-    g_cfg.has_menu_pos = keep_pos;
-    g_cfg.menu_pos_x = keep_x;
-    g_cfg.menu_pos_y = keep_y;
-    int saved = save_ini_locked(&g_cfg);
+    int saved = write_full_default_ini_locked();
     snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
-             saved ? "Reset to Rise defaults (saved)" : "Reset to Rise defaults");
+             saved ? "已恢复崛起默认键位 (rise_aim.ini 已重置)" : "已恢复崛起默认键位 (内存生效)");
     g_cfg.status_is_err = 0;
     ReleaseSRWLockExclusive(&g_pad_lock);
-    riseaim_log("[riseaim/pad] reset defaults saved=%d\n", saved);
+    riseaim_log("[riseaim/pad] reset to Rise defaults (ini_version=%d) saved=%d\n",
+                PAD_INI_VERSION, saved);
+    return 1;
+}
+
+int pad_config_delete_local_ini(char *err_buf, size_t err_sz) {
+    if (err_buf && err_sz) err_buf[0] = '\0';
+    AcquireSRWLockExclusive(&g_pad_lock);
+    int deleted = 0;
+    if (g_ini_path[0]) {
+        if (DeleteFileA(g_ini_path)) {
+            deleted = 1;
+        } else if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+            deleted = 1;
+        }
+    }
+    InterlockedExchange(&g_ini_deleted, 1);
+    g_last_attr_valid = 0;
+    pad_config_defaults(&g_cfg);
+    snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
+             deleted ? "已清除本地 rise_aim.ini，重启游戏将自动重新生成默认配置"
+                     : "清除本地配置失败 (文件可能被占用)");
+    g_cfg.status_is_err = deleted ? 0 : 1;
+    if (!deleted && err_buf && err_sz) {
+        snprintf(err_buf, err_sz, "DeleteFile failed (%lu)", (unsigned long)GetLastError());
+    }
+    ReleaseSRWLockExclusive(&g_pad_lock);
+    riseaim_log("[riseaim/pad] deleted local rise_aim.ini ok=%d (restart game to regenerate defaults)\n",
+                deleted);
+    return deleted;
+}
+
+int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
+    char diag_path[MAX_PATH] = "riseaim_diag.txt";
+    AcquireSRWLockShared(&g_pad_lock);
+    PadConfig cfg_snap = g_cfg;
+    RiseGameOpts opts_snap = g_gameopts;
+    int ini_del = pad_config_is_deleted();
+    if (g_ini_path[0]) {
+        snprintf(diag_path, sizeof diag_path, "%s", g_ini_path);
+        char *slash = strrchr(diag_path, '\\');
+        char *fslash = strrchr(diag_path, '/');
+        if (fslash && (!slash || fslash > slash)) slash = fslash;
+        if (slash) {
+            snprintf(slash + 1, sizeof diag_path - (size_t)(slash + 1 - diag_path), "riseaim_diag.txt");
+        } else {
+            snprintf(diag_path, sizeof diag_path, "riseaim_diag.txt");
+        }
+    }
+    char *raw_ini = g_ini_path[0] ? read_file_text(g_ini_path) : NULL;
+    ReleaseSRWLockShared(&g_pad_lock);
+
+    RiseOwnership own;
+    pad_eval_ownership(&cfg_snap, &opts_snap, &own, 0);
+
+    FILE *f = fopen(diag_path, "wb");
+    if (!f) {
+        free(raw_ini);
+        return 0;
+    }
+
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    fprintf(f, "=== Rise Aim (崛起重弩手感 Mod) Diagnostics ===\n");
+    fprintf(f, "version: v1.1.3\n");
+    fprintf(f, "timestamp: %04u-%02u-%02u %02u:%02u:%02u\n",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    fprintf(f, "port_version: %s (known=%d accepted=%d)\n",
+            sym_effective_port(), (int)sym_port_is_known(), (int)sym_port_accepted());
+    fprintf(f, "ini_path: %s (deleted_pending_restart=%d)\n\n",
+            g_ini_path[0] ? g_ini_path : "(none)", ini_del);
+
+    fprintf(f, "[GameOptions Page 3 (Read-Only)]\n");
+    fprintf(f, "valid=%d\n", opts_snap.valid);
+    fprintf(f, "%s\n\n", own.gameopt_log);
+
+    fprintf(f, "[Ownership & Overrides]\n");
+    fprintf(f, "%s\n", own.taken_ui);
+    fprintf(f, "%s\n", own.native_kept_ui);
+    fprintf(f, "taken=%d native_kept=%s override_count=%d internal_conflict=%d\n",
+            own.taken_count, own.native_kept_log, own.override_count, cfg_snap.has_conflict);
+    for (int a = 0; a < PAD_ACT_COUNT; a++) {
+        if (own.action_override[a]) {
+            char bdesc[64];
+            pad_config_format_action(&cfg_snap, (PadAction)a, bdesc, sizeof bdesc);
+            fprintf(f, "  override: %s=%s -> %s\n",
+                    k_actions[a].ini_key, bdesc, own.action_note[a]);
+        }
+    }
+    if (cfg_snap.status_msg[0]) {
+        fprintf(f, "status_msg: %s\n", cfg_snap.status_msg);
+    }
+    fprintf(f, "\n[Resolved Guest Symbols (sig=%u/%u table=%u/%u fail=%u)]\n",
+            (unsigned)g_riseaim_syms.sig_count, (unsigned)SYM_G_COUNT,
+            (unsigned)g_riseaim_syms.table_count, (unsigned)SYM_G_COUNT,
+            (unsigned)g_riseaim_syms.fail_count);
+    static const char *const k_sym_names[SYM_G_COUNT] = {
+        "HBG_RETICLE_MODE", "HBG_MUZZLE_POS", "HBG_AIM_ACT", "CAMERA_STICK",
+        "AIM_CAMERA", "STICK_HEADING", "AIM_TURN", "SET_ACTION", "SET_ACTION_VT",
+        "ROOT_MOTION", "ANIM_MOTION", "BODY_TURN", "FN_AMMO_BAR", "FN_AMMO_SYNC",
+        "FN_AMMO_ADD", "FN_PLAYER_INIT", "FN_PL_NO_INPUT", "FN_REQ_CLEAR",
+        "game_ctx", "players", "options", "quest"
+    };
+    const uint32_t sym_vals[SYM_G_COUNT] = {
+        g_riseaim_syms.hbg_reticle_mode, g_riseaim_syms.hbg_muzzle_pos,
+        g_riseaim_syms.hbg_aim_act, g_riseaim_syms.camera_stick,
+        g_riseaim_syms.aim_camera, g_riseaim_syms.stick_heading,
+        g_riseaim_syms.aim_turn, g_riseaim_syms.set_action,
+        g_riseaim_syms.set_action_vt, g_riseaim_syms.root_motion,
+        g_riseaim_syms.anim_motion, g_riseaim_syms.body_turn,
+        g_riseaim_syms.fn_ammo_bar, g_riseaim_syms.fn_ammo_sync,
+        g_riseaim_syms.fn_ammo_add, g_riseaim_syms.fn_player_init,
+        g_riseaim_syms.fn_pl_no_input, g_riseaim_syms.fn_req_clear,
+        g_riseaim_syms.game_ctx, g_riseaim_syms.players,
+        g_riseaim_syms.options, g_riseaim_syms.quest
+    };
+    for (int i = 0; i < SYM_G_COUNT; i++) {
+        const char *src = g_riseaim_syms.meta[i].src == SYM_SRC_SIG ? "sig" :
+                          g_riseaim_syms.meta[i].src == SYM_SRC_TABLE ? "table" : "default";
+        fprintf(f, "  %-16s = 0x%08x (src=%s scans=%u cands=%u)\n",
+                k_sym_names[i], sym_vals[i], src,
+                (unsigned)g_riseaim_syms.meta[i].scans,
+                (unsigned)g_riseaim_syms.meta[i].candidates);
+    }
+    fprintf(f, "\n[Mousecam Host Bind]\n");
+    fprintf(f, "bound=%d src=%s dx=%p cam=%p take_turn=%p aim_pitch_turn=%p\n\n",
+            (int)g_riseaim_mousecam.bound,
+            g_riseaim_mousecam.src ? g_riseaim_mousecam.src : "none",
+            (const void *)g_riseaim_mousecam.raw_x,
+            (const void *)g_riseaim_mousecam.cam_ptr,
+            (const void *)g_riseaim_mousecam.take_turn,
+            (const void *)g_riseaim_mousecam.aim_pitch_turn);
+
+    char sec[2048];
+    pad_config_format_section(&cfg_snap, sec, sizeof sec);
+    fprintf(f, "[Active Memory Gamepad Section]\n%s\n", sec);
+
+    fprintf(f, "[Disk rise_aim.ini Raw]\n");
+    if (raw_ini) {
+        fprintf(f, "%s\n", raw_ini);
+        free(raw_ini);
+    } else {
+        fprintf(f, "(file not present on disk)\n");
+    }
+
+    long sz = ftell(f);
+    fclose(f);
+    if (out_path && out_sz) snprintf(out_path, out_sz, "%s", diag_path);
+    riseaim_log("[riseaim/diag] exported %s (%ld bytes)\n", diag_path, sz > 0 ? sz : 0L);
     return 1;
 }

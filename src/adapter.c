@@ -10,6 +10,7 @@
 //
 // 构建：clang -shared -O2 -o riseaim.dll riseaim.c adapter.c
 #include "engine_module_api.h"
+#include "sym_resolve.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -34,7 +35,7 @@ static HANDLE g_thread;
 static volatile LONG g_stop;
 static int g_interval_ms = 250;
 static int g_enabled = 1;
-static int g_probe = 1;
+static int g_probe = 0;
 static unsigned long g_lines;
 static unsigned long g_errors;
 
@@ -110,7 +111,7 @@ bool adapter_start(const MhguHost *host, const char *module_dir) {
         snprintf(g_ini, sizeof g_ini, "%s\\rise_aim.ini", g_dir);
     }
     g_enabled = ini_int("Enabled", 1);
-    g_probe = env_bool("MHGU_RISEAIM_PROBE_ONLY", ini_int("ProbeOnly", 1));
+    g_probe = env_bool("MHGU_RISEAIM_PROBE_ONLY", ini_int("ProbeOnly", 0));
     int iv = ini_int("ProbeIntervalMs", 250);
     g_interval_ms = iv < 50 ? 50 : (iv > 5000 ? 5000 : iv);
 
@@ -118,8 +119,8 @@ bool adapter_start(const MhguHost *host, const char *module_dir) {
         logf("Enabled=0，模块不启用");
         return false;
     }
-    if (host->port_version && strcmp(host->port_version, "0.20.3") != 0) {
-        logf("版本不符（%s，本探针只为 0.20.3 写），拒绝启用", host->port_version);
+    if (!sym_init_port(host->port_version, g_ini, host->log)) {
+        logf("宿主导出校验失败（port=%s），拒绝启用", sym_effective_port());
         return false;
     }
 

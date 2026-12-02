@@ -1,6 +1,6 @@
-# Rise HBG Feel Mod (v1.1.2)
+# Rise HBG Feel Mod (v1.1.3)
 
-Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3** a feel close to *Monster Hunter Rise*, with a built-in in-game gamepad keybind settings page.
+Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3 ~ 0.21.1** a feel close to *Monster Hunter Rise*, with full gamepad takeover across in-game Control Types 1/2/3 and a built-in in-game gamepad keybind settings page.
 
 ---
 
@@ -38,18 +38,31 @@ Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0
 | Ammo Up / Down | `FUNC + Y` / `FUNC + A` (`LB+Y` / `LB+A`) | `pad_ammo_up=FUNC+Y` / `pad_ammo_down=FUNC+A` |
 | Item Bar Left / Right | `FUNC + X` / `FUNC + B` (`LB+X` / `LB+B`) | `pad_item_left=FUNC+X` / `pad_item_right=FUNC+B` |
 | Hunter Art 1 / 2 / 3 | `RB + X` / `RB + Y` / `RB + B` | `pad_art1=RB+X` / `pad_art2=RB+Y` / `pad_art3=RB+B` |
-| D-Pad | Native game camera control | *(unbound)* |
+| D-Pad | Native game behavior (Type 1: Hunter Arts / Type 3 or R-Stick Type 2: Camera) | *(unbound, native kept)* |
+| Chat (optional override) | Native (outside quest/HBG `ZR`, KBM `/`) | `pad_chat=None` |
 
 ---
 
-## Customizing Gamepad Bindings & In-Game Menu
+## Control Type 1/2/3 Takeover & Strict Quest Gating
 
-Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Gamepad]`), completely separate from KBM settings (`mhgurecomp.ini` is **never** modified):
+1. **Consistent Rise feel across Control Types 1 / 2 / 3**: Inside a quest while holding HBG (`ctx=FIELD`, `weapon=4`), the mod takes over all 14 Rise HBG controls above and swallows the game's native button/chord interpretation for them regardless of MHGU Options Page 3 **Control Type (Type 1 / Type 2 / Type 3)** — zero double-triggers (e.g., `RT` never opens Type 3 `ZR` chat, `LT+face` never fires Type 3 `ZL+X/A/B` Hunter Arts, and `R3` target lock works identically in Types 1/2/3). The mod **never modifies** your in-game options.
+2. **Native actions kept**: Unowned inputs remain native (D-Pad, `+` menu, `L/R` outside mod keys, and chat unless you explicitly bind `pad_chat`). If you bind a mod action onto a native key/chord (e.g. `ZL+X` in Type 3 or bare `DPAD_*`), the mod takes priority, swallows the native action, highlights that row in red (`[覆盖原生]`), and logs `[riseaim/own] override native=...`.
+3. **Zero interference outside quests & during chat**: Outside quests (Village / Hub `ctx=TOWN`, menus `ctx=MENU`) and whenever chat/text input is open (`chat_active` / `textinput_active`), **`taken=0`** — all physical buttons pass straight through to the game unmodified.
 
-1. **In-game menu (3 steps)**: Press `Insert` in-game — the floating **"Rise Aim - 手柄设置 (Rise HBG)"** window pops immediately to the front (non-overlapping and remembers its last window position). You can also open it inside Forge via: **Press `Insert` → click `Plugin UI` on the left → expand `Rise Aim - 崛起重弩手柄设置`**. Click any slot to capture a single button or 2-button combo (all actions except `功能键` support chords such as holding `LB`/`RB` + pressing `X/Y/A/B`), use `<` / `>` / `X`, or click **Reset Defaults**; changes save and apply immediately.
-   > Note: Custom gamepad bindings activate **only when holding HBG in a quest** (`FIELD`, `weapon=4`). In town (`ctx=TOWN`, `weapon=-1`) native controls remain unchanged, which is normal.
-2. **INI hot-reload**: Edit `[Gamepad]` in `<game>\engine_modules\riseaim\rise_aim.ini` (1–2 bindings separated by `|`). Changes hot-reload within ~0.2s. Valid key tokens: `A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `L3`, `R3`, `DPAD_UP`, `DPAD_DOWN`, `DPAD_LEFT`, `DPAD_RIGHT`, `FUNC` (modifier prefix e.g. `FUNC+Y`), `None` (aliases like `ZL/ZR/L1/R1/L2/R2/LStick/RStick` are also accepted).
-3. **Conflict & error safety**: Conflicts are checked by physical key/chord: a chord (`LB+X`, `RB+X`) coexists legally with a bare key (`X`, `RB`), while two actions claiming the same bare key or same physical chord log `CONFLICT` and reject the change; invalid key names log `ERROR` and fall back safely without crashing.
+---
+
+## Customizing Gamepad Bindings, Recovery & Diagnostics
+
+Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Gamepad]`, `ini_version=3`), completely separate from KBM settings (`mhgurecomp.ini` is **never** modified):
+
+1. **In-game menu (3 steps)**: Press `Insert` in-game — the floating **"Rise Aim - 手柄设置 (Rise HBG)"** window pops immediately to the front (non-overlapping and remembers its last window position). You can also open it inside Forge via: **Press `Insert` → click `Plugin UI` on the left → expand `Rise Aim - 崛起重弩手柄设置`**. The header displays taken controls, native-kept controls, and read-only Page 3 game options. Click any slot to capture a single button or 2-button combo (all actions except `功能键` support chords such as holding `LB`/`RB` + pressing `X/Y/A/B`), or use `<` / `>` / `X`.
+2. **One-click Recovery & Diagnostics**:
+   - **恢复崛起默认 / Reset**: Rewrites `rise_aim.ini` to clean `v1.1.3` Rise defaults immediately.
+   - **清除本地配置 / Clear INI**: Deletes `rise_aim.ini` and resets in-memory bindings; the next launch auto-generates a fresh default `rise_aim.ini`.
+   - **导出诊断 / Export Diag**: Writes `engine_modules/riseaim/riseaim_diag.txt` with mod version, host port version, 22 resolved guest addresses, mousecam binding, live Page 3 game options, ownership/override status, and active/raw INI.
+   - **Automatic Legacy Migration**: Older `v1.1.0`/`v1.1.1` `rise_aim.ini` files (missing `ini_version=3` or containing legacy `pad_walk` / `pad_run=RB|L3` / bare `DPAD_*`) auto-migrate to `v1.1.3` Rise defaults on startup.
+3. **INI hot-reload**: Edit `[Gamepad]` in `<game>\engine_modules\riseaim\rise_aim.ini` (1–2 bindings separated by `|`). Changes hot-reload within ~0.2s. Valid key tokens: `A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `L3`, `R3`, `DPAD_UP`, `DPAD_DOWN`, `DPAD_LEFT`, `DPAD_RIGHT`, `FUNC` (modifier prefix e.g. `FUNC+Y`), `None` (aliases like `ZL/ZR/L1/R1/L2/R2/LStick/RStick` are also accepted).
+4. **Conflict & error safety**: Conflicts are checked by physical key/chord: a chord (`LB+X`, `RB+X`) coexists legally with a bare key (`X`, `RB`), while two actions claiming the same bare key or same physical chord log `CONFLICT` and reject the change; invalid key names log `ERROR` and fall back safely without crashing.
 
 ---
 
@@ -68,6 +81,8 @@ Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Game
 11. **No more camera jump while aim-strafing** — analog stick dips below the game's ~49% threshold no longer drop out of aim, and every aimed action keeps the camera heading (no 90–115° snap when pushing the stick again).
 12. **Right stick turns the view in crouch fire** — proportional to stick deflection (Valor crouch fire, LT aim, third person). Left stick / WASD still do not turn the view.
 13. **Camera is free right after every shot** — the ~0.4–0.8 s post-shot camera lock is gone for mouse and right stick (including crouch fire). Recoil animation and strength are unchanged; the bullet still goes where the reticle was at the moment you fired.
+14. **Multi-version MHGURecomp support (0.20.3 ~ 0.21.1)** — runtime ARM32 & PE signature scanning replaces hardcoded addresses and version lockouts, resolving guest symbols, mousecam internals, and cimgui thunks across `0.20.3 ~ 0.21.1` (with automatic best-effort resolution for newer releases).
+15. **Control Type 1/2/3 takeover + strict quest/chat gating + recovery tools** — unified Rise HBG controls across all in-game Control Types without double-triggers, `taken=0` in town/hub/menus/chat, automatic `ini_version=3` migration, and in-menu `Reset` / `Clear INI` / `Export Diag`.
 
 ---
 
@@ -77,7 +92,7 @@ Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Game
 2. Copy the `engine_modules` folder from this archive into the **game root** and merge/overwrite (or run `安装.bat`).
 3. Ensure `<game>\engine_modules\enabled.txt` contains a line reading `riseaim`.
 4. Launch the game. Confirm in `<game>\log.txt`:
-   - `[riseaim] v1.1.2 ...`
+   - `[riseaim] v1.1.3 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---

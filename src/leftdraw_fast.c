@@ -12,18 +12,21 @@
 #include "act_hook.h"
 #include "keymap.h"
 #include "pad_config.h"
+#include "sym_resolve.h"
 
-/* ---- Guest address space & 0.20.3 verified offsets ---- */
+/* ---- Guest address space & runtime-resolved offsets ---- */
 #define GUEST_BASE_U64 0x10000000000ull
 #define G2H_PTR(a)     ((const void *)(uintptr_t)(GUEST_BASE_U64 + (uint64_t)(uint32_t)(a)))
 #define G_LD8(a)       (*(const volatile uint8_t *)G2H_PTR(a))
 #define G_LD32(a)      (*(const volatile uint32_t *)G2H_PTR(a))
 
-#define G_SPLAYER_PTR  0x01A85B58u
-#define G_CONFIG_PTR   0x01A8CA48u
-#define G_OPTIONS_PTR  0x01A97F78u
+#define G_SPLAYER_PTR  (g_riseaim_syms.players)
+#define G_CONFIG_PTR   (g_riseaim_syms.game_ctx)
+#define G_OPTIONS_PTR  (g_riseaim_syms.options)
+#define OPT_MINUS_SWAP 0x43FBu
 #define OPT_CTRL_TYPE  0x446Cu
 #define OPT_DASH_ROLE  0x446Eu
+#define OPT_RSTICK_ACT 0x446Fu
 #define CAM_LOCK_SLOT  0x0A6Cu
 #define CAM_MON1_AVAIL 0x0A8Cu
 #define CAM_MON2_AVAIL 0x0A8Du
@@ -121,6 +124,8 @@ static char g_lock_last_btn[32];
 static int g_pad_draw_pending;
 static uint64_t g_pad_draw_deadline;
 static char g_pad_draw_btn[24];
+static int g_gate_state; /* 0=init 1=field 2=chat 3=town 4=menu 5=other_ui */
+static int g_gate_taken_last = -1;
 
 // Inject a clean X: while the 8 frames run, strip_mask is stripped from the
 // snapshot (act_hook.c), so a still-held fire button cannot make X+A.
@@ -332,15 +337,18 @@ static uint64_t tier0_hunt_bits_for_btn(const ActHookHost *host, PadButton btn) 
         return ACT_BIT(ACTHOOK_ATTACK_A) | ACT_BIT(ACTHOOK_INTERACT) |
                ACT_BIT(ACTHOOK_OPEN_TALK) | ACT_BIT(ACTHOOK_DODGE) |
                ACT_BIT(ACTHOOK_CROUCH) | ACT_BIT(ACTHOOK_ATTACK_X) |
-               ACT_BIT(ACTHOOK_ITEM_USE);
+               ACT_BIT(ACTHOOK_ITEM_USE) | ACT_BIT(ACTHOOK_CHORD_XA) |
+               ACT_BIT(ACTHOOK_ITEMBAR_RIGHT) | ACT_BIT(ACTHOOK_ITEMBAR_LEFT);
     case PAD_BTN_LB:
         return ACT_BIT(ACTHOOK_FIELD_L);
     case PAD_BTN_RB:
-        return ACT_BIT(ACTHOOK_DASH) | ACT_BIT(ACTHOOK_WEAPON_R);
+        return ACT_BIT(ACTHOOK_DASH) | ACT_BIT(ACTHOOK_WEAPON_R) |
+               (host && host->dash_zr ? ACT_BIT(ACTHOOK_FIELD_ZR) : 0ull);
     case PAD_BTN_LT:
         return ACT_BIT(ACTHOOK_FIELD_ZL);
     case PAD_BTN_RT:
-        return ACT_BIT(ACTHOOK_FIELD_ZR) | (host && host->dash_zr ? ACT_BIT(ACTHOOK_DASH) : 0ull);
+        return ACT_BIT(ACTHOOK_FIELD_ZR) |
+               (host && host->dash_zr ? (ACT_BIT(ACTHOOK_DASH) | ACT_BIT(ACTHOOK_WEAPON_R)) : 0ull);
     case PAD_BTN_L3:
         return ACT_BIT(ACTHOOK_FIELD_L3);
     case PAD_BTN_R3:
@@ -434,22 +442,42 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
 
     const char *context = p_input_view_context ? p_input_view_context() : NULL;
     int weapon = p_input_view_weapon ? p_input_view_weapon() : -99;
+    int chat_now = ((p_chat_active && p_chat_active()) ||
+                    (p_textinput_active && p_textinput_active())) ? 1 : 0;
     int ui_blocked = ui_blocks_pad_input();
 
-    /* Town confirm helper: ensure configured Interact button confirms in TOWN on both Xbox & Switch Pro */
-    if (!host->suppress && !ui_blocked && context && strcmp(context, "TOWN") == 0 && nvars > ACTHOOK_HBG_VAR) {
-        int ti = (cfg.combo[PAD_ACT_INTERACT][0] == PAD_BTN_NONE && pad_btn_is_held(host, cfg.keys[PAD_ACT_INTERACT][0])) ||
-                 (cfg.combo[PAD_ACT_INTERACT][1] == PAD_BTN_NONE && pad_btn_is_held(host, cfg.keys[PAD_ACT_INTERACT][1]));
-        if (ti) {
-            hold[0] |= ACT_BIT(ACTHOOK_TOWN_INTERACT);
-            hold[ACTHOOK_HBG_VAR] |= ACT_BIT(ACTHOOK_TOWN_INTERACT);
-            hold[0] &= ~ACT_BIT(ACTHOOK_TOWN_CANCEL);
-            hold[ACTHOOK_HBG_VAR] &= ~ACT_BIT(ACTHOOK_TOWN_CANCEL);
+    /* Strict gating: ONLY active in FIELD (quest map) holding HBG when not in chat/menu/UI.
+       Outside quests (TOWN / Hub / MENU) and during chat/text input, ZERO bits are touched. */
+    if (chat_now) {
+        if (g_gate_state != 2) {
+            g_gate_state = 2;
+            g_gate_taken_last = 0;
+            riseaim_log("[riseaim/own] gated chat=1 taken=0\n");
         }
+        g_prev_pad_act_mask = 0;
+        g_chord_latched_btns = 0;
+        g_prev_pad_hold_added = 0;
+        g_crouch_pulse_mode = 0;
+        g_sneak_pulse_until = 0;
+        return;
     }
 
-    int in_field_hbg = (context && strcmp(context, "FIELD") == 0 && weapon == 4);
+    int is_town = (context && strcmp(context, "TOWN") == 0);
+    int is_field = (context && strcmp(context, "FIELD") == 0);
+    int in_field_hbg = (is_field && weapon == 4);
     if (host->suppress || !in_field_hbg || ui_blocked || nvars <= ACTHOOK_HBG_VAR) {
+        int next_gate = is_town ? 3 : (!is_field ? 4 : 5);
+        if (g_gate_state != next_gate) {
+            g_gate_state = next_gate;
+            g_gate_taken_last = 0;
+            if (is_town) {
+                riseaim_log("[riseaim/own] gated ctx=TOWN taken=0\n");
+            } else if (!is_field) {
+                riseaim_log("[riseaim/own] gated ctx=%s taken=0\n", context ? context : "MENU");
+            } else {
+                riseaim_log("[riseaim/own] gated ctx=FIELD ui=%d weapon=%d taken=0\n", ui_blocked, weapon);
+            }
+        }
         g_prev_pad_act_mask = 0;
         g_chord_latched_btns = 0;
         g_prev_pad_hold_added = 0;
@@ -458,6 +486,18 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         g_sneak_inited = 0;
         g_lock_inited = 0;
         return;
+    }
+
+    {
+        RiseOwnership own_gate;
+        RiseGameOpts opts_gate;
+        pad_gameopts_get(&opts_gate);
+        pad_eval_ownership(&cfg, &opts_gate, &own_gate, 0);
+        if (g_gate_state != 1 || g_gate_taken_last != own_gate.taken_count) {
+            g_gate_state = 1;
+            g_gate_taken_last = own_gate.taken_count;
+            riseaim_log("[riseaim/own] gated ctx=FIELD taken=%d\n", own_gate.taken_count);
+        }
     }
 
     /* Release-latch guard: clear chord-consumed buttons only once physically released */
@@ -714,22 +754,33 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         }
     }
 
-    /* 9. Target Camera Lock (R3 -> Control Type aware ZL / R3) */
+    /* 9. Target Camera Lock (R3 -> works identically across Control Types 1/2/3/4) */
     if ((act_mask >> PAD_ACT_LOCK) & 1u) {
-        uint8_t ctrl_type = 0, dash_role = 0;
+        uint8_t ctrl_type = 0, dash_role = 0, rstick_act = 0, minus_swap = 0;
 #ifndef LEFTDRAW_TEST
         if (guest_readable(G_OPTIONS_PTR, 4)) {
             uint32_t opt = G_LD32(G_OPTIONS_PTR);
             if (sane_guest(opt) && guest_readable(opt + OPT_CTRL_TYPE, 4)) {
                 ctrl_type = G_LD8(opt + OPT_CTRL_TYPE);
                 dash_role = G_LD8(opt + OPT_DASH_ROLE);
+                rstick_act = G_LD8(opt + OPT_RSTICK_ACT);
+                if (guest_readable(opt + OPT_MINUS_SWAP, 1)) {
+                    minus_swap = G_LD8(opt + OPT_MINUS_SWAP);
+                }
             }
         }
 #endif
-        if (ctrl_type <= 1u) {
+        if (ctrl_type == 0u) {
             added |= ACT_BIT(dash_role ? ACTHOOK_FIELD_L : ACTHOOK_FIELD_ZL);
-        } else {
+        } else if (ctrl_type == 1u) {
+            /* Type 2 (0x2209d4 -> 0x85fa7c): Target Cam is D-Pad Down when rstick_act==0 */
+            added |= ACT_BIT(rstick_act == 0u ? ACTHOOK_CROSS_DOWN : ACTHOOK_FIELD_R3);
+        } else if (ctrl_type == 2u) {
+            /* Type 3 (0x220a18): Target Cam is native R3 */
             added |= ACT_BIT(ACTHOOK_FIELD_R3);
+        } else {
+            /* Type 4 (0x220a38 -> 0x85f8a0): Target Cam is Minus/Plus */
+            added |= ACT_BIT(minus_swap ? ACTHOOK_PAUSE : ACTHOOK_MAP);
         }
         if ((act_rising >> PAD_ACT_LOCK) & 1u) {
             format_pad_btn_pair(act_btn[PAD_ACT_LOCK], act_mod[PAD_ACT_LOCK],
@@ -809,6 +860,17 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
             reload_wheel_pad_trigger_art(k);
             riseaim_log("[riseaim/pad] action=art%d btn=%s art=%d frame=%llu\n",
                         k + 1, bstr, k + 1, (unsigned long long)frame);
+        }
+    }
+
+    /* 11b. Optional Chat binding (default None -> native ZR preserved outside FIELD+HBG / KBM) */
+    if ((act_mask >> PAD_ACT_CHAT) & 1u) {
+        added |= ACT_BIT(ACTHOOK_FIELD_ZR);
+        if ((act_rising >> PAD_ACT_CHAT) & 1u) {
+            char bstr[32];
+            format_pad_btn_pair(act_btn[PAD_ACT_CHAT], act_mod[PAD_ACT_CHAT], bstr, sizeof bstr);
+            riseaim_log("[riseaim/pad] action=chat btn=%s frame=%llu\n",
+                        bstr, (unsigned long long)frame);
         }
     }
 
@@ -1039,10 +1101,17 @@ static DWORD WINAPI fast_watcher(LPVOID unused) {
     int prev_weap_r = keymap_is_down(KM_WEAPON_R);
     int prev_dash = keymap_is_down(KM_DASH);
     int prev_item = keymap_is_down(KM_ITEM_USE);
+    uint64_t last_opt_poll_ms = 0;
 
     while (!g_fast_stop) {
         Sleep(2);
         uint64_t tick = GetTickCount64();
+
+        if (!last_opt_poll_ms || tick - last_opt_poll_ms >= 200ull) {
+            last_opt_poll_ms = tick;
+            pad_config_poll_reload();
+            pad_gameopts_poll(NULL);
+        }
 
         const char *context = p_input_view_context ? p_input_view_context() : NULL;
         int weapon = p_input_view_weapon ? p_input_view_weapon() : -99;
