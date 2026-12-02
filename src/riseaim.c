@@ -60,7 +60,7 @@ MHGU_ENGINE_MODULE_EXPORT bool mhgu_engine_module_entry(const MhguHost *host, Mh
     if (host->module_dir) {
         strncpy(g_dir, host->module_dir, sizeof g_dir - 1);
     }
-    logf("v1.1.4 · api=%u · port=%s · dir=%s\n",
+    logf("v1.1.5 · api=%u · port=%s · dir=%s\n",
          host->api, host->port_version ? host->port_version : "?", g_dir);
 
     // 读一个 ini key（阶段 1 会读 MaxTurnRateDeg / AimFOV / Sensitivity）
@@ -80,6 +80,7 @@ MHGU_ENGINE_MODULE_EXPORT bool mhgu_engine_module_entry(const MhguHost *host, Mh
     // ProbeOnly=1 保持全路径只读。
     keymap_init(g_dir);
     pad_config_init(g_dir);
+    pad_layout_poll_sdl(1);
     leftdraw_fast_start(!adapter_probe_only());
     reload_wheel_start(g_dir, !adapter_probe_only());
     aim_strafe_start(host, !adapter_probe_only());

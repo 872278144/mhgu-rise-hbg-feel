@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PAD_INI_VERSION 4
+#define PAD_INI_VERSION 5
 
 #define PAD_SENS_MIN         0.50f
 #define PAD_SENS_MAX         2.00f
@@ -16,6 +16,26 @@ typedef enum PadSensKind {
     PAD_SENS_AIM = 1,
     PAD_SENS_CROUCH = 2
 } PadSensKind;
+
+typedef enum PadLayout {
+    PAD_LAYOUT_AUTO   = 0,
+    PAD_LAYOUT_XBOX   = 1,
+    PAD_LAYOUT_SWITCH = 2,
+    PAD_LAYOUT_PS4    = 3
+} PadLayout;
+
+typedef struct RisePadDetectInfo {
+    int sdl_ok;             /* 1 if SDL3.dll + SDL_GetGamepads + SDL_free resolved */
+    int connected;          /* 1 if >=1 matching gamepad connected */
+    uint32_t jid;           /* active SDL_JoystickID */
+    int sdl_type;           /* SDL_GamepadType enum */
+    uint16_t vid;           /* USB Vendor ID */
+    uint16_t pid;           /* USB Product ID */
+    PadLayout detected;     /* PAD_LAYOUT_XBOX / PAD_LAYOUT_SWITCH / PAD_LAYOUT_PS4 */
+    char type_tag[16];      /* "xbox", "switch", "ps4", "unknown", "none" */
+    char src[16];           /* "sdl", "vid", "fallback", "none" */
+    char name[96];          /* SDL controller name */
+} RisePadDetectInfo;
 
 typedef enum PadButton {
     PAD_BTN_NONE = 0,
@@ -65,6 +85,7 @@ typedef enum PadAction {
 typedef struct PadConfig {
     int ini_version;
     int enabled;
+    PadLayout layout_mode; /* pad_layout: auto|xbox|switch|ps4 (display only, never alters bindings) */
     PadButton keys[PAD_ACT_COUNT][2];  /* primary/trigger physical button (1..14, or 0) */
     PadButton combo[PAD_ACT_COUNT][2]; /* modifier button for '+' chord (0=single, 1..14, or PAD_BTN_FUNC) */
     int has_menu_pos;
@@ -124,6 +145,7 @@ int pad_config_set_menu_pos(int x, int y, char *err_buf, size_t err_sz);
 float pad_sens_clamp(float v);
 int pad_config_set_sens(PadSensKind kind, float val, int flush_disk,
                         char *err_buf, size_t err_sz);
+int pad_config_set_layout(PadLayout mode, char *err_buf, size_t err_sz);
 int pad_config_flush_ini(void);
 int pad_config_reset_defaults(char *err_buf, size_t err_sz);
 int pad_config_delete_local_ini(char *err_buf, size_t err_sz);
@@ -182,6 +204,19 @@ void pad_diag_get_art(RiseArtStatus *out);
 void pad_diag_update_sens_live(int mode, float value);
 void pad_diag_get_sens_live(RiseSensLive *out);
 
+const char *pad_layout_ini_name(PadLayout mode);
+const char *pad_layout_ui_title(PadLayout eff);
+int pad_layout_parse(const char *tok, PadLayout *out);
+PadLayout pad_classify_controller(int sdl_type, uint16_t vid, uint16_t pid,
+                                  const char **out_type_tag, const char **out_src);
+PadLayout pad_effective_layout(const PadConfig *cfg);
+const char *pad_button_label(PadButton b, PadLayout eff);
+const char *pad_layout_menu_pair_label(PadLayout eff);
+const char *pad_layout_menu_back_label(PadLayout eff);
+int pad_layout_poll_sdl(int force_log);
+void pad_layout_get_detect(RisePadDetectInfo *out);
+void pad_layout_set_detect_for_test(const RisePadDetectInfo *det);
+
 int pad_button_to_act_code(PadButton b);
 PadButton pad_button_from_act_code(int code);
 const char *pad_button_name(PadButton b);
@@ -191,6 +226,8 @@ const char *pad_action_label(PadAction a);
 void pad_config_format_slot(const PadConfig *cfg, PadAction a, int slot,
                             char *buf, size_t sz);
 void pad_config_format_slot_ui(const PadConfig *cfg, PadAction a, int slot,
+                               char *buf, size_t sz);
+void pad_config_format_pair_ui(const PadConfig *cfg, PadButton btn, PadButton mod,
                                char *buf, size_t sz);
 void pad_config_format_action(const PadConfig *cfg, PadAction a,
                               char *buf, size_t sz);

@@ -31,6 +31,15 @@ uint64_t leftdraw_fast_eval_crouch_step_for_test(int ui_blocked, int drawn,
                                                  uint64_t *io_hold_hbg,
                                                  uint64_t *io_pulse_hbg,
                                                  uint32_t *out_act_mask);
+uint64_t leftdraw_fast_bound_act_bits_for_test(const void *pad_cfg, int pad_btn);
+uint64_t leftdraw_fast_eval_rb_aim_step_for_test(int in_field_hbg, int ui_blocked,
+                                                 int drawn, int split, int dash_zr,
+                                                 uint32_t raw_btn_mask,
+                                                 uint32_t prev_act_mask,
+                                                 const void *pad_cfg,
+                                                 uint64_t *io_hold_hbg,
+                                                 uint64_t *io_pulse_hbg,
+                                                 int *out_native_r_stripped);
 
 void leftdraw_fast_start(int enabled);
 void leftdraw_fast_stop(void);

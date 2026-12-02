@@ -806,6 +806,10 @@ void reload_wheel_pad_trigger_art(int art_idx) {
     InterlockedOr(&g_pad_art_req, (LONG)(1u << (unsigned)art_idx));
 }
 
+int reload_wheel_art_hook_active(void) {
+    return InterlockedCompareExchange(&g_art_hook_installed, 0, 0) != 0;
+}
+
 /* ---- In-process host_input_event detour ---- */
 static void hooked_host_input_event(const void *ev) {
     if (!ev) {

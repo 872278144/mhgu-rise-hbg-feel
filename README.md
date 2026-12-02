@@ -1,6 +1,6 @@
-# 崛起重弩手感mod（v1.1.4）
+# 崛起重弩手感mod（v1.1.5）
 
-为 `MHGURecomp 0.20.3 ~ 0.21.1` 移植版重弩（HBG）提供接近《怪物猎人：崛起》的键鼠与手柄操作手感，内置手柄键位自定义、**三档手柄右摇杆灵敏度调节**、**原生狩技直通投递（无需开启 `HunterArtKeys=1`）** 与诊断导出。
+为 `MHGURecomp 0.20.3 ~ 0.21.1` 移植版重弩（HBG）提供接近《怪物猎人：崛起》的键鼠与手柄操作手感，内置 **Xbox / Switch Pro / PS4 三手柄自动识别与手动切换布局**、手柄键位自定义、**三档手柄右摇杆灵敏度调节**、**原生狩技直通投递（无需开启 `HunterArtKeys=1`）** 与诊断导出。
 
 ---
 
@@ -20,28 +20,36 @@
 
 > 说明：键鼠设置会自动读取并跟随游戏根目录 `mhgurecomp.ini` 中的 `[Actions.Kbm.Weapon.HBG]`，在游戏内改键后无需修改模组配置。
 
-### 2. 手柄默认键位（崛起手感 · Xbox / Switch Pro 通用）
-| 动作 | 默认键 | 配置文件键名 (`rise_aim.ini` `[Gamepad]`) |
-|---|---|---|
-| 瞄准 | `LT` | `pad_aim=LT` |
-| 射击（含收刀拔枪 / 空弹装填） | `RT` | `pad_shoot=RT` |
-| 收刀 | `X` | `pad_sheathe=X` |
-| 装填 | `Y` | `pad_reload=Y` |
-| 翻滚 | `A` | `pad_dodge=A` |
-| 蹲下（潜行） | `C` | 键鼠原生 |
-| 交互 / 确定 | `B` | `pad_interact=B` |
-| **蹲射**（持枪） | `B` | `pad_crouch=B` |
-| **蹲下**（潜行） | `L3`（按下左摇杆） | `pad_sneak=L3` |
-| **锁定目标** | `R3`（按下右摇杆） | `pad_lock=R3` |
-| **功能键**（修饰键） | `LB` | `pad_func=LB` |
-| 奔跑 | `RB` | `pad_run=RB` |
-| 慢走 | 轻推左摇杆（原生模拟量） | 无（`pad_walk` 已移除） |
-| 切换弹药（上 / 下） | `功能键 + Y` / `功能键 + A` | `pad_ammo_up=FUNC+Y` / `pad_ammo_down=FUNC+A` |
-| 切换道具栏（左 / 右） | `功能键 + X` / `功能键 + B` | `pad_item_left=FUNC+X` / `pad_item_right=FUNC+B` |
-| 狩技 1 / 2 / 3 | `RB + X` / `RB + Y` / `RB + B` | `pad_art1=RB+X` / `pad_art2=RB+Y` / `pad_art3=RB+B` |
-| 十字键 | 原生镜头控制（游戏内需把十字键设为「视角」） | 不占用 |
+### 2. 手柄默认键位与三手柄键面对应（Xbox / Switch Pro / PS4）
+| 动作 | Xbox | Switch Pro | PS4 | 配置文件键名 (`rise_aim.ini` `[Gamepad]`) |
+|---|---|---|---|---|
+| 瞄准 | `LT` | `ZL` | `L2` | `pad_aim=LT` |
+| 射击（含收刀拔枪 / 空弹装填） | `RT` | `ZR` | `R2` | `pad_shoot=RT` |
+| 收刀 | `X` | `Y` | `□` | `pad_sheathe=X` |
+| 装填 | `Y` | `X` | `△` | `pad_reload=Y` |
+| 翻滚 | `A` | `B` | `✕` | `pad_dodge=A` |
+| 交互 / 确定 | `B` | `A` | `○` | `pad_interact=B` |
+| **蹲射**（持枪） | `B` | `A` | `○` | `pad_crouch=B` |
+| **蹲下**（潜行） | `L3` | `L3` | `L3` | `pad_sneak=L3` |
+| **锁定目标** | `R3` | `R3` | `R3` | `pad_lock=R3` |
+| **功能键**（修饰键） | `LB` | `L` | `L1` | `pad_func=LB` |
+| 奔跑 | `RB` | `R` | `R1` | `pad_run=RB` |
+| 慢走 | 轻推左摇杆 | 轻推左摇杆 | 轻推左摇杆 | 无（`pad_walk` 已移除） |
+| 切换弹药（上 / 下） | `LB+Y` / `LB+A` | `L+X` / `L+B` | `L1+△` / `L1+✕` | `pad_ammo_up=FUNC+Y` / `pad_ammo_down=FUNC+A` |
+| 切换道具栏（左 / 右） | `LB+X` / `LB+B` | `L+Y` / `L+A` | `L1+□` / `L1+○` | `pad_item_left=FUNC+X` / `pad_item_right=FUNC+B` |
+| 狩技 1 / 2 / 3 | `RB+X` / `RB+Y` / `RB+B` | `R+Y` / `R+X` / `R+A` | `R1+□` / `R1+△` / `R1+○` | `pad_art1=RB+X` / `pad_art2=RB+Y` / `pad_art3=RB+B` |
+| 菜单键（原生） | `View/Menu` | `−/+` | `Share/Options` | 保留原生 |
+| 手柄类型显示布局 | SDL3 自动识别 + 热插拔 | 菜单可手动切换 `Xbox/Switch Pro/PS4` | 仅改显示不改绑定 | `pad_layout=auto` |
+| 十字键 | 原生镜头控制（游戏内需把十字键设为「视角」） | 原生 | 原生 | 不占用 |
 
-### 3. 兼容性、狩技直通与手柄三档灵敏度（v1.1.4）
+### 3. v1.1.5 新增：Xbox / Switch Pro / PS4 三手柄适配 + 修复按 RB 误举枪瞄准
+
+- **修复按 RB 只跑不瞄准（按绑定推导 + 吞原生 R）**：`tier0_hunt_bits_for_btn()` 改为按 `[Gamepad]` 绑定推导，彻底移除 `RB`（及 `dash_zr=1` 下 `RT`）写死的 `WEAPON_R` 位；任务内持重弩（`FIELD + HBG`）且 `pad_aim` 未绑到 `RB`/`RT` 时自动吞掉原生 `R`（日志 `native_R=stripped`），兼容重置系统设置（`SplitDashWeaponR=0`），`RB+X/Y/B` 狩技与手动改绑 `pad_aim=RB` 均正常；局外/城镇/菜单/聊天仍 `taken=0` 零干预。
+- **SDL3 自动识别 + 热插拔**：通过 `SDL3.dll`（`SDL_GetGamepads` / `SDL_GetGamepadType` + USB VID `045E/054C/057E` 兜底）自动识别 Xbox / Switch Pro / PS4 手柄并实时响应热插拔；无法读取 SDL 时回退 Xbox 且功能零退化。
+- **手动切换（兼容 BetterJoy / DS4Windows）**：菜单新增 **「手柄类型 [自动▾] / 当前识别：... / [重新识别]」**，支持 `[Gamepad]` `pad_layout=auto|xbox|switch|ps4`（`ini_version=5`，自动无损保留 `v1.1.3`/`v1.1.4` 已有键位与灵敏度）；BetterJoy / DS4Windows 虚拟 Xbox 手柄用户可直接手动锁定 `Switch Pro` 或 `PS4`，已有绑定值不变。
+- **物理位置为真相**：切布局不改动任何绑定值、冲突判定仍按物理位置，菜单/状态提示/日志/诊断全部按当前布局渲染（如 `LB+X` 在 Switch 显示 `L+Y`、PS4 显示 `L1+□`）；Xbox 布局与 `v1.1.4` 零回退。
+
+### 4. 兼容性、狩技直通与手柄三档灵敏度（v1.1.4 ~ v1.1.5）
 
 - **支持 MHGURecomp 0.20.3 ~ 0.21.1**：运行时 ARM32/PE 签名扫描解析 24 个 guest 地址（日志 `[riseaim/sym] port=… exports_ok=1`），未知版本自动尝试签名扫描兜底。
 - **无视游戏「操作类型」**：任务内持重弩一律按 mod 14 项崛起键位生效，不受操作类型 1/2/3 影响，绝不双触发。
@@ -104,7 +112,7 @@
    - 确保文件内包含单独一行 `riseaim`。
    - 若该文件不存在，请新建并在其中写入一行 `riseaim`；若里面已有其他模块名称，请另起一行追加 `riseaim`，**不要覆盖原有内容**。
 4. 启动游戏即可。可在游戏根目录 `log.txt` 中看到以下两行日志确认生效：
-   - `[riseaim] v1.1.4 ...`
+   - `[riseaim] v1.1.5 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---

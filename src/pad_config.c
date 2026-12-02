@@ -77,15 +77,19 @@ static const PadBtnAlias k_aliases[] = {
     {"a", PAD_BTN_A},
     {"south", PAD_BTN_A},
     {"padsouth", PAD_BTN_A},
+    {"cross", PAD_BTN_A},
     {"b", PAD_BTN_B},
     {"east", PAD_BTN_B},
     {"padeast", PAD_BTN_B},
+    {"circle", PAD_BTN_B},
     {"x", PAD_BTN_X},
     {"west", PAD_BTN_X},
     {"padwest", PAD_BTN_X},
+    {"square", PAD_BTN_X},
     {"y", PAD_BTN_Y},
     {"north", PAD_BTN_Y},
     {"padnorth", PAD_BTN_Y},
+    {"triangle", PAD_BTN_Y},
     {"lb", PAD_BTN_LB},
     {"l", PAD_BTN_LB},
     {"l1", PAD_BTN_LB},
@@ -189,10 +193,79 @@ static int g_gameopts_logged;
 static RiseGateDiag g_gate_diag;
 static RiseArtStatus g_art_status;
 static RiseSensLive g_sens_live = {0, PAD_DEFAULT_CAM_SENS};
+static RisePadDetectInfo g_pad_det = {0, 0, 0, 0, 0, 0, PAD_LAYOUT_XBOX, "none", "none", ""};
+static volatile LONG g_detected_layout = PAD_LAYOUT_XBOX;
+static volatile LONG g_cfg_layout_mode = PAD_LAYOUT_AUTO;
+static int g_pad_det_logged;
+static int g_pad_sdl_missing_logged;
+static int g_pad_det_has_prev_type;
+static PadLayout g_pad_det_prev_type = PAD_LAYOUT_XBOX;
 static char g_ini_path[MAX_PATH];
 static WIN32_FILE_ATTRIBUTE_DATA g_last_attr;
 static int g_last_attr_valid;
 static volatile LONG g_ini_deleted;
+
+/* Dynamic SDL3 controller detection pointers (never use XInputGetCapabilities) */
+typedef uint32_t *(*fn_SDL_GetGamepads)(int *count);
+typedef void (*fn_SDL_free)(void *mem);
+typedef void *(*fn_SDL_GetGamepadFromID)(uint32_t instance_id);
+typedef int (*fn_SDL_GetGamepadType)(void *gamepad);
+typedef int (*fn_SDL_GetGamepadTypeForID)(uint32_t instance_id);
+typedef const char *(*fn_SDL_GetGamepadName)(void *gamepad);
+typedef const char *(*fn_SDL_GetGamepadNameForID)(uint32_t instance_id);
+typedef const char *(*fn_SDL_GetJoystickNameForID)(uint32_t instance_id);
+typedef uint16_t (*fn_SDL_GetGamepadVendor)(void *gamepad);
+typedef uint16_t (*fn_SDL_GetGamepadVendorForID)(uint32_t instance_id);
+typedef uint16_t (*fn_SDL_GetJoystickVendorForID)(uint32_t instance_id);
+typedef uint16_t (*fn_SDL_GetGamepadProduct)(void *gamepad);
+typedef uint16_t (*fn_SDL_GetGamepadProductForID)(uint32_t instance_id);
+typedef uint16_t (*fn_SDL_GetJoystickProductForID)(uint32_t instance_id);
+typedef int (*fn_SDL_GetGamepadButton)(void *gamepad, int button);
+
+static fn_SDL_GetGamepads p_SDL_GetGamepads;
+static fn_SDL_free p_SDL_free;
+static fn_SDL_GetGamepadFromID p_SDL_GetGamepadFromID;
+static fn_SDL_GetGamepadType p_SDL_GetGamepadType;
+static fn_SDL_GetGamepadTypeForID p_SDL_GetGamepadTypeForID;
+static fn_SDL_GetGamepadName p_SDL_GetGamepadName;
+static fn_SDL_GetGamepadNameForID p_SDL_GetGamepadNameForID;
+static fn_SDL_GetJoystickNameForID p_SDL_GetJoystickNameForID;
+static fn_SDL_GetGamepadVendor p_SDL_GetGamepadVendor;
+static fn_SDL_GetGamepadVendorForID p_SDL_GetGamepadVendorForID;
+static fn_SDL_GetJoystickVendorForID p_SDL_GetJoystickVendorForID;
+static fn_SDL_GetGamepadProduct p_SDL_GetGamepadProduct;
+static fn_SDL_GetGamepadProductForID p_SDL_GetGamepadProductForID;
+static fn_SDL_GetJoystickProductForID p_SDL_GetJoystickProductForID;
+static fn_SDL_GetGamepadButton p_SDL_GetGamepadButton;
+static int g_sdl_api_ready;
+
+static int resolve_sdl3_gamepad_api(void) {
+    if (g_sdl_api_ready) return 1;
+    HMODULE sdl = GetModuleHandleA("SDL3.dll");
+    if (!sdl) return 0;
+    p_SDL_GetGamepads = (fn_SDL_GetGamepads)GetProcAddress(sdl, "SDL_GetGamepads");
+    p_SDL_free = (fn_SDL_free)GetProcAddress(sdl, "SDL_free");
+    if (!p_SDL_GetGamepads || !p_SDL_free) {
+        p_SDL_GetGamepads = NULL;
+        p_SDL_free = NULL;
+        return 0;
+    }
+    p_SDL_GetGamepadFromID = (fn_SDL_GetGamepadFromID)GetProcAddress(sdl, "SDL_GetGamepadFromID");
+    p_SDL_GetGamepadType = (fn_SDL_GetGamepadType)GetProcAddress(sdl, "SDL_GetGamepadType");
+    p_SDL_GetGamepadTypeForID = (fn_SDL_GetGamepadTypeForID)GetProcAddress(sdl, "SDL_GetGamepadTypeForID");
+    p_SDL_GetGamepadName = (fn_SDL_GetGamepadName)GetProcAddress(sdl, "SDL_GetGamepadName");
+    p_SDL_GetGamepadNameForID = (fn_SDL_GetGamepadNameForID)GetProcAddress(sdl, "SDL_GetGamepadNameForID");
+    p_SDL_GetJoystickNameForID = (fn_SDL_GetJoystickNameForID)GetProcAddress(sdl, "SDL_GetJoystickNameForID");
+    p_SDL_GetGamepadVendor = (fn_SDL_GetGamepadVendor)GetProcAddress(sdl, "SDL_GetGamepadVendor");
+    p_SDL_GetGamepadVendorForID = (fn_SDL_GetGamepadVendorForID)GetProcAddress(sdl, "SDL_GetGamepadVendorForID");
+    p_SDL_GetJoystickVendorForID = (fn_SDL_GetJoystickVendorForID)GetProcAddress(sdl, "SDL_GetJoystickVendorForID");
+    p_SDL_GetGamepadProduct = (fn_SDL_GetGamepadProduct)GetProcAddress(sdl, "SDL_GetGamepadProduct");
+    p_SDL_GetGamepadProductForID = (fn_SDL_GetGamepadProductForID)GetProcAddress(sdl, "SDL_GetGamepadProductForID");
+    p_SDL_GetJoystickProductForID = (fn_SDL_GetJoystickProductForID)GetProcAddress(sdl, "SDL_GetJoystickProductForID");
+    p_SDL_GetGamepadButton = (fn_SDL_GetGamepadButton)GetProcAddress(sdl, "SDL_GetGamepadButton");
+    g_sdl_api_ready = 1;
+    return 1;
+}
 
 float pad_sens_clamp(float v) {
     if (!isfinite(v)) return PAD_DEFAULT_CAM_SENS;
@@ -298,12 +371,416 @@ PadButton pad_button_from_act_code(int code) {
     return PAD_BTN_NONE;
 }
 
+const char *pad_layout_ini_name(PadLayout mode) {
+    switch (mode) {
+    case PAD_LAYOUT_XBOX:   return "xbox";
+    case PAD_LAYOUT_SWITCH: return "switch";
+    case PAD_LAYOUT_PS4:    return "ps4";
+    default:                return "auto";
+    }
+}
+
+const char *pad_layout_ui_title(PadLayout eff) {
+    switch (eff) {
+    case PAD_LAYOUT_SWITCH: return "Switch Pro";
+    case PAD_LAYOUT_PS4:    return "PS4";
+    case PAD_LAYOUT_XBOX:   return "Xbox";
+    default:                return "自动";
+    }
+}
+
+int pad_layout_parse(const char *tok, PadLayout *out) {
+    char norm[64];
+    norm_tok(tok, norm, sizeof norm);
+    if (!norm[0]) return 0;
+    PadLayout v = PAD_LAYOUT_AUTO;
+    if (strcmp(norm, "auto") == 0 || strcmp(norm, "default") == 0) {
+        v = PAD_LAYOUT_AUTO;
+    } else if (strcmp(norm, "xbox") == 0 || strcmp(norm, "xbox360") == 0 ||
+               strcmp(norm, "xboxone") == 0 || strcmp(norm, "xinput") == 0) {
+        v = PAD_LAYOUT_XBOX;
+    } else if (strcmp(norm, "switch") == 0 || strcmp(norm, "switchpro") == 0 ||
+               strcmp(norm, "ns") == 0 || strcmp(norm, "nintendo") == 0 ||
+               strcmp(norm, "joycon") == 0) {
+        v = PAD_LAYOUT_SWITCH;
+    } else if (strcmp(norm, "ps4") == 0 || strcmp(norm, "ps") == 0 ||
+               strcmp(norm, "ps3") == 0 || strcmp(norm, "ps5") == 0 ||
+               strcmp(norm, "playstation") == 0 || strcmp(norm, "dualshock") == 0 ||
+               strcmp(norm, "dualsense") == 0) {
+        v = PAD_LAYOUT_PS4;
+    } else {
+        return 0;
+    }
+    if (out) *out = v;
+    return 1;
+}
+
+/* SDL3 SDL_GamepadType enum values verified from SDL 3.4.18 SDL_GetGamepadStringForType:
+ * 2=xbox360, 3=xboxone, 4=ps3, 5=ps4, 6=ps5,
+ * 7=switchpro, 8=joyconleft, 9=joyconright, 10=joyconpair */
+PadLayout pad_classify_controller(int sdl_type, uint16_t vid, uint16_t pid,
+                                  const char **out_type_tag, const char **out_src) {
+    (void)pid;
+    if (sdl_type == 2 || sdl_type == 3) {
+        if (out_type_tag) *out_type_tag = "xbox";
+        if (out_src) *out_src = "sdl";
+        return PAD_LAYOUT_XBOX;
+    }
+    if (sdl_type == 4 || sdl_type == 5 || sdl_type == 6) {
+        if (out_type_tag) *out_type_tag = "ps4";
+        if (out_src) *out_src = "sdl";
+        return PAD_LAYOUT_PS4;
+    }
+    if (sdl_type >= 7 && sdl_type <= 10) {
+        if (out_type_tag) *out_type_tag = "switch";
+        if (out_src) *out_src = "sdl";
+        return PAD_LAYOUT_SWITCH;
+    }
+    /* Fallback to USB Vendor ID table */
+    if (vid == 0x045Eu) {
+        if (out_type_tag) *out_type_tag = "xbox";
+        if (out_src) *out_src = "vid";
+        return PAD_LAYOUT_XBOX;
+    }
+    if (vid == 0x054Cu) {
+        if (out_type_tag) *out_type_tag = "ps4";
+        if (out_src) *out_src = "vid";
+        return PAD_LAYOUT_PS4;
+    }
+    if (vid == 0x057Eu) {
+        if (out_type_tag) *out_type_tag = "switch";
+        if (out_src) *out_src = "vid";
+        return PAD_LAYOUT_SWITCH;
+    }
+    /* Unknown controller: positional Xbox fallback */
+    if (out_type_tag) *out_type_tag = "unknown";
+    if (out_src) *out_src = "fallback";
+    return PAD_LAYOUT_XBOX;
+}
+
+PadLayout pad_effective_layout(const PadConfig *cfg) {
+    PadLayout mode = cfg ? cfg->layout_mode
+                         : (PadLayout)InterlockedCompareExchange(&g_cfg_layout_mode, 0, 0);
+    if (mode == PAD_LAYOUT_XBOX || mode == PAD_LAYOUT_SWITCH || mode == PAD_LAYOUT_PS4) {
+        return mode;
+    }
+    PadLayout det = (PadLayout)InterlockedCompareExchange(&g_detected_layout, 0, 0);
+    if (det != PAD_LAYOUT_XBOX && det != PAD_LAYOUT_SWITCH && det != PAD_LAYOUT_PS4) {
+        return PAD_LAYOUT_XBOX;
+    }
+    return det;
+}
+
+const char *pad_button_label(PadButton b, PadLayout eff) {
+    if (b < PAD_BTN_NONE || b >= PAD_BTN_COUNT) return "None";
+    if (eff == PAD_LAYOUT_SWITCH) {
+        switch (b) {
+        case PAD_BTN_A:  return "B";
+        case PAD_BTN_B:  return "A";
+        case PAD_BTN_X:  return "Y";
+        case PAD_BTN_Y:  return "X";
+        case PAD_BTN_LB: return "L";
+        case PAD_BTN_RB: return "R";
+        case PAD_BTN_LT: return "ZL";
+        case PAD_BTN_RT: return "ZR";
+        default: break;
+        }
+    } else if (eff == PAD_LAYOUT_PS4) {
+        switch (b) {
+        case PAD_BTN_A:  return "\xe2\x9c\x95"; /* ✕ U+2715 */
+        case PAD_BTN_B:  return "\xe2\x97\x8b"; /* ○ U+25CB */
+        case PAD_BTN_X:  return "\xe2\x96\xa1"; /* □ U+25A1 */
+        case PAD_BTN_Y:  return "\xe2\x96\xb3"; /* △ U+25B3 */
+        case PAD_BTN_LB: return "L1";
+        case PAD_BTN_RB: return "R1";
+        case PAD_BTN_LT: return "L2";
+        case PAD_BTN_RT: return "R2";
+        default: break;
+        }
+    }
+    return k_buttons[b].canonical;
+}
+
+const char *pad_layout_menu_pair_label(PadLayout eff) {
+    switch (eff) {
+    case PAD_LAYOUT_SWITCH: return "\xe2\x88\x92/+"; /* −/+ */
+    case PAD_LAYOUT_PS4:    return "Share/Options";
+    default:                return "View/Menu";
+    }
+}
+
+const char *pad_layout_menu_back_label(PadLayout eff) {
+    switch (eff) {
+    case PAD_LAYOUT_SWITCH: return "\xe2\x88\x92"; /* − */
+    case PAD_LAYOUT_PS4:    return "Share";
+    default:                return "View";
+    }
+}
+
+static int ci_contains(const char *haystack, const char *needle) {
+    if (!haystack || !needle || !needle[0]) return 1;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static int pad_matches_env_filter(uint16_t vid, uint16_t pid, const char *name) {
+    char sel[128] = "";
+    DWORD n = GetEnvironmentVariableA("MHGU_PAD", sel, sizeof sel);
+    if (!n || n >= sizeof sel || !sel[0]) return 1;
+    unsigned fvid = 0, fpid = 0;
+    if (sscanf(sel, "%4x:%4x", &fvid, &fpid) == 2) {
+        return vid == (uint16_t)fvid && pid == (uint16_t)fpid;
+    }
+    return ci_contains(name ? name : "", sel);
+}
+
+static void query_sdl_pad_attrs(uint32_t jid, int *out_type, uint16_t *out_vid,
+                                uint16_t *out_pid, char *out_name, size_t name_sz) {
+    void *gp = p_SDL_GetGamepadFromID ? p_SDL_GetGamepadFromID(jid) : NULL;
+    int st = 0;
+    if (gp && p_SDL_GetGamepadType) st = p_SDL_GetGamepadType(gp);
+    if (st == 0 && p_SDL_GetGamepadTypeForID) st = p_SDL_GetGamepadTypeForID(jid);
+
+    uint16_t vid = 0;
+    if (gp && p_SDL_GetGamepadVendor) vid = p_SDL_GetGamepadVendor(gp);
+    if (!vid && p_SDL_GetGamepadVendorForID) vid = p_SDL_GetGamepadVendorForID(jid);
+    if (!vid && p_SDL_GetJoystickVendorForID) vid = p_SDL_GetJoystickVendorForID(jid);
+
+    uint16_t pid = 0;
+    if (gp && p_SDL_GetGamepadProduct) pid = p_SDL_GetGamepadProduct(gp);
+    if (!pid && p_SDL_GetGamepadProductForID) pid = p_SDL_GetGamepadProductForID(jid);
+    if (!pid && p_SDL_GetJoystickProductForID) pid = p_SDL_GetJoystickProductForID(jid);
+
+    const char *nm = NULL;
+    if (gp && p_SDL_GetGamepadName) nm = p_SDL_GetGamepadName(gp);
+    if ((!nm || !nm[0]) && p_SDL_GetGamepadNameForID) nm = p_SDL_GetGamepadNameForID(jid);
+    if ((!nm || !nm[0]) && p_SDL_GetJoystickNameForID) nm = p_SDL_GetJoystickNameForID(jid);
+
+    if (out_type) *out_type = st;
+    if (out_vid) *out_vid = vid;
+    if (out_pid) *out_pid = pid;
+    if (out_name && name_sz) {
+        snprintf(out_name, name_sz, "%s", (nm && nm[0]) ? nm : "Unknown Gamepad");
+    }
+}
+
+int pad_layout_poll_sdl(int force_log) {
+    if (!resolve_sdl3_gamepad_api()) {
+        int do_log = 0;
+        AcquireSRWLockExclusive(&g_pad_lock);
+        g_pad_det.sdl_ok = 0;
+        g_pad_det.connected = 0;
+        g_pad_det.jid = 0;
+        g_pad_det.vid = 0;
+        g_pad_det.pid = 0;
+        g_pad_det.detected = PAD_LAYOUT_XBOX;
+        InterlockedExchange(&g_detected_layout, (LONG)PAD_LAYOUT_XBOX);
+        snprintf(g_pad_det.type_tag, sizeof g_pad_det.type_tag, "unknown");
+        snprintf(g_pad_det.src, sizeof g_pad_det.src, "fallback");
+        g_pad_det.name[0] = '\0';
+        if (!g_pad_sdl_missing_logged || force_log) {
+            g_pad_sdl_missing_logged = 1;
+            do_log = 1;
+        }
+        ReleaseSRWLockExclusive(&g_pad_lock);
+        if (do_log) {
+            riseaim_log("[riseaim/pad] type=unknown fallback=xbox\n");
+        }
+        return 0;
+    }
+
+    int count = 0;
+    uint32_t *ids = p_SDL_GetGamepads(&count);
+
+    AcquireSRWLockShared(&g_pad_lock);
+    uint32_t prev_jid = g_pad_det.jid;
+    PadLayout cfg_mode = g_cfg.layout_mode;
+    ReleaseSRWLockShared(&g_pad_lock);
+
+    uint32_t chosen_jid = 0;
+    int chosen_type = 0;
+    uint16_t chosen_vid = 0, chosen_pid = 0;
+    char chosen_name[96] = "";
+
+    if (ids && count > 0) {
+        uint32_t first_match = 0;
+        uint32_t pressed_match = 0;
+        int prev_still_present = 0;
+
+        for (int i = 0; i < count; i++) {
+            uint32_t jid = ids[i];
+            int st = 0;
+            uint16_t vid = 0, pid = 0;
+            char nm[96] = "";
+            query_sdl_pad_attrs(jid, &st, &vid, &pid, nm, sizeof nm);
+            if (!pad_matches_env_filter(vid, pid, nm)) continue;
+            if (!first_match) first_match = jid;
+            if (jid == prev_jid) prev_still_present = 1;
+            if (!pressed_match && p_SDL_GetGamepadFromID && p_SDL_GetGamepadButton) {
+                void *gp = p_SDL_GetGamepadFromID(jid);
+                if (gp) {
+                    for (int b = 0; b <= 14; b++) {
+                        if (p_SDL_GetGamepadButton(gp, b)) {
+                            pressed_match = jid;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pressed_match) chosen_jid = pressed_match;
+        else if (prev_still_present) chosen_jid = prev_jid;
+        else chosen_jid = first_match;
+
+        if (chosen_jid) {
+            query_sdl_pad_attrs(chosen_jid, &chosen_type, &chosen_vid, &chosen_pid,
+                                chosen_name, sizeof chosen_name);
+        }
+    }
+    if (ids) p_SDL_free(ids);
+
+    RisePadDetectInfo cur;
+    memset(&cur, 0, sizeof cur);
+    cur.sdl_ok = 1;
+    if (chosen_jid) {
+        const char *ttag = "unknown";
+        const char *tsrc = "fallback";
+        cur.connected = 1;
+        cur.jid = chosen_jid;
+        cur.sdl_type = chosen_type;
+        cur.vid = chosen_vid;
+        cur.pid = chosen_pid;
+        cur.detected = pad_classify_controller(chosen_type, chosen_vid, chosen_pid, &ttag, &tsrc);
+        snprintf(cur.type_tag, sizeof cur.type_tag, "%s", ttag);
+        snprintf(cur.src, sizeof cur.src, "%s", tsrc);
+        snprintf(cur.name, sizeof cur.name, "%s", chosen_name);
+    } else {
+        cur.connected = 0;
+        cur.detected = PAD_LAYOUT_XBOX;
+        snprintf(cur.type_tag, sizeof cur.type_tag, "none");
+        snprintf(cur.src, sizeof cur.src, "sdl");
+        cur.name[0] = '\0';
+    }
+
+    int changed = 0;
+    int type_switched = 0;
+    PadLayout old_type = PAD_LAYOUT_XBOX;
+
+    AcquireSRWLockExclusive(&g_pad_lock);
+    cfg_mode = g_cfg.layout_mode;
+    if (!g_pad_det_logged ||
+        g_pad_det.connected != cur.connected ||
+        g_pad_det.jid != cur.jid ||
+        g_pad_det.detected != cur.detected ||
+        g_pad_det.vid != cur.vid ||
+        g_pad_det.pid != cur.pid ||
+        strcmp(g_pad_det.type_tag, cur.type_tag) != 0) {
+        changed = 1;
+    }
+    if (cur.connected) {
+        if (g_pad_det_has_prev_type && g_pad_det_prev_type != cur.detected) {
+            type_switched = 1;
+            old_type = g_pad_det_prev_type;
+        }
+        g_pad_det_has_prev_type = 1;
+        g_pad_det_prev_type = cur.detected;
+    }
+    g_pad_det = cur;
+    InterlockedExchange(&g_detected_layout, (LONG)cur.detected);
+    g_pad_det_logged = 1;
+    ReleaseSRWLockExclusive(&g_pad_lock);
+
+    if (changed || force_log) {
+        PadLayout eff = (cfg_mode != PAD_LAYOUT_AUTO) ? cfg_mode : cur.detected;
+        const char *eff_s = pad_layout_ini_name(eff);
+        if (!cur.connected) {
+            riseaim_log("[riseaim/pad] type=none src=sdl fallback=xbox layout=%s\n", eff_s);
+        } else if (strcmp(cur.type_tag, "unknown") == 0) {
+            riseaim_log("[riseaim/pad] type=unknown fallback=xbox name=\"%s\" vid=%04X pid=%04X layout=%s\n",
+                        cur.name, (unsigned)cur.vid, (unsigned)cur.pid, eff_s);
+        } else {
+            riseaim_log("[riseaim/pad] type=%s src=%s name=\"%s\" vid=%04X pid=%04X layout=%s\n",
+                        cur.type_tag, cur.src, cur.name,
+                        (unsigned)cur.vid, (unsigned)cur.pid, eff_s);
+        }
+        if (type_switched) {
+            if (cfg_mode == PAD_LAYOUT_AUTO) {
+                riseaim_log("[riseaim/pad] type %s -> %s, layout updated\n",
+                            pad_layout_ini_name(old_type), pad_layout_ini_name(cur.detected));
+            } else {
+                riseaim_log("[riseaim/pad] type %s -> %s, manual layout=%s kept\n",
+                            pad_layout_ini_name(old_type), pad_layout_ini_name(cur.detected), eff_s);
+            }
+        }
+    }
+    return cur.connected;
+}
+
+void pad_layout_get_detect(RisePadDetectInfo *out) {
+    if (!out) return;
+    AcquireSRWLockShared(&g_pad_lock);
+    *out = g_pad_det;
+    ReleaseSRWLockShared(&g_pad_lock);
+}
+
+void pad_layout_set_detect_for_test(const RisePadDetectInfo *det) {
+    AcquireSRWLockExclusive(&g_pad_lock);
+    if (det) {
+        g_pad_det = *det;
+        InterlockedExchange(&g_detected_layout, (LONG)det->detected);
+        g_pad_det_logged = 1;
+        if (det->connected) {
+            g_pad_det_has_prev_type = 1;
+            g_pad_det_prev_type = det->detected;
+        }
+    } else {
+        memset(&g_pad_det, 0, sizeof g_pad_det);
+        g_pad_det.detected = PAD_LAYOUT_XBOX;
+        InterlockedExchange(&g_detected_layout, (LONG)PAD_LAYOUT_XBOX);
+        snprintf(g_pad_det.type_tag, sizeof g_pad_det.type_tag, "none");
+        snprintf(g_pad_det.src, sizeof g_pad_det.src, "none");
+        g_pad_det_logged = 0;
+        g_pad_det_has_prev_type = 0;
+        g_pad_det_prev_type = PAD_LAYOUT_XBOX;
+    }
+    ReleaseSRWLockExclusive(&g_pad_lock);
+}
+
 const char *pad_button_name(PadButton b) {
     if (b < PAD_BTN_NONE || b >= PAD_BTN_COUNT) return "None";
     return k_buttons[b].canonical;
 }
 
 int pad_button_parse(const char *tok, PadButton *out) {
+    if (!tok) return 0;
+    while (*tok && isspace((unsigned char)*tok)) tok++;
+    /* Unambiguous UTF-8 PlayStation face symbols */
+    if (strncmp(tok, "\xe2\x9c\x95", 3) == 0 || /* ✕ */
+        strncmp(tok, "\xe2\x95\xb3", 3) == 0 || /* ╳ */
+        strncmp(tok, "\xc3\x97", 2) == 0) {     /* × */
+        if (out) *out = PAD_BTN_A;
+        return 1;
+    }
+    if (strncmp(tok, "\xe2\x97\x8b", 3) == 0) { /* ○ */
+        if (out) *out = PAD_BTN_B;
+        return 1;
+    }
+    if (strncmp(tok, "\xe2\x96\xa1", 3) == 0) { /* □ */
+        if (out) *out = PAD_BTN_X;
+        return 1;
+    }
+    if (strncmp(tok, "\xe2\x96\xb3", 3) == 0) { /* △ */
+        if (out) *out = PAD_BTN_Y;
+        return 1;
+    }
     char norm[64];
     norm_tok(tok, norm, sizeof norm);
     if (!norm[0]) return 0;
@@ -359,16 +836,33 @@ void pad_config_format_slot_ui(const PadConfig *cfg, PadAction a, int slot,
         snprintf(buf, sz, "None");
         return;
     }
+    PadLayout eff = pad_effective_layout(cfg);
     PadButton k = cfg->keys[a][slot];
     PadButton m = cfg->combo[a][slot];
     if (k == PAD_BTN_NONE) {
         snprintf(buf, sz, "None");
     } else if (m == PAD_BTN_FUNC) {
-        snprintf(buf, sz, "功能键 + %s", pad_button_name(k));
+        snprintf(buf, sz, "功能键 + %s", pad_button_label(k, eff));
     } else if (m != PAD_BTN_NONE && m != k) {
-        snprintf(buf, sz, "%s + %s", pad_button_name(m), pad_button_name(k));
+        snprintf(buf, sz, "%s + %s", pad_button_label(m, eff), pad_button_label(k, eff));
     } else {
-        snprintf(buf, sz, "%s", pad_button_name(k));
+        snprintf(buf, sz, "%s", pad_button_label(k, eff));
+    }
+}
+
+void pad_config_format_pair_ui(const PadConfig *cfg, PadButton btn, PadButton mod,
+                               char *buf, size_t sz) {
+    if (!buf || !sz) return;
+    PadLayout eff = pad_effective_layout(cfg);
+    if (mod != PAD_BTN_NONE && mod != btn) {
+        if (mod == PAD_BTN_FUNC) {
+            PadButton fn = cfg ? cfg->keys[PAD_ACT_FUNC][0] : PAD_BTN_LB;
+            snprintf(buf, sz, "%s+%s", pad_button_label(fn, eff), pad_button_label(btn, eff));
+        } else {
+            snprintf(buf, sz, "%s+%s", pad_button_label(mod, eff), pad_button_label(btn, eff));
+        }
+    } else {
+        snprintf(buf, sz, "%s", pad_button_label(btn, eff));
     }
 }
 
@@ -399,6 +893,7 @@ void pad_config_defaults(PadConfig *cfg) {
     memset(cfg, 0, sizeof *cfg);
     cfg->ini_version = PAD_INI_VERSION;
     cfg->enabled = 1;
+    cfg->layout_mode = PAD_LAYOUT_AUTO;
     cfg->cam_sens = PAD_DEFAULT_CAM_SENS;
     cfg->aim_sens = PAD_DEFAULT_AIM_SENS;
     cfg->crouch_sens = PAD_DEFAULT_CROUCH_SENS;
@@ -591,6 +1086,20 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
                     parsed.enabled = (atoi(val) != 0) ? 1 : 0;
                     continue;
                 }
+                if (strcmp(knorm, "padlayout") == 0) {
+                    PadLayout lm = PAD_LAYOUT_AUTO;
+                    if (pad_layout_parse(val, &lm)) {
+                        parsed.layout_mode = lm;
+                    } else {
+                        riseaim_log("[riseaim/pad] ERROR invalid pad_layout '%s' -> fallback auto\n", val);
+                        parsed.layout_mode = PAD_LAYOUT_AUTO;
+                        parsed.has_error = 1;
+                        parsed.status_is_err = 1;
+                        snprintf(parsed.status_msg, sizeof parsed.status_msg,
+                                 "Invalid pad_layout: %s", val);
+                    }
+                    continue;
+                }
                 if (strcmp(knorm, "menuposx") == 0) {
                     char *endp = NULL;
                     long v = strtol(val, &endp, 10);
@@ -737,11 +1246,12 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
     parsed.has_menu_pos = (parsed.has_menu_pos == 3) ? 1 : 0;
 
     /* Auto-migrate legacy v1.1.0/v1.1.1 configs (ini_version < 3) to Rise defaults.
-       IMPORTANT: Preserve v1.1.3 (ini_version == 3) custom keybinds while filling new v1.1.4 sensitivity keys. */
+       IMPORTANT: Preserve v1.1.3/v1.1.4 (ini_version >= 3) custom keybinds & sensitivities. */
     if (saw_gamepad_sec && parsed.ini_version < 3 &&
         (saw_pad_walk || saw_legacy_run_l3 || saw_legacy_dpad_switch ||
          (parsed.ini_version > 0 && parsed.ini_version < 3))) {
         int keep_en = parsed.enabled;
+        PadLayout keep_layout = parsed.layout_mode;
         int keep_has_pos = parsed.has_menu_pos;
         int keep_x = parsed.menu_pos_x;
         int keep_y = parsed.menu_pos_y;
@@ -750,6 +1260,7 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
         float keep_crouch = parsed.crouch_sens;
         pad_config_defaults(&parsed);
         parsed.enabled = keep_en;
+        parsed.layout_mode = keep_layout;
         parsed.has_menu_pos = keep_has_pos;
         parsed.menu_pos_x = keep_x;
         parsed.menu_pos_y = keep_y;
@@ -759,8 +1270,8 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
         parsed.ini_version = PAD_INI_VERSION;
         parsed.migrated_from_legacy = 1;
         snprintf(parsed.status_msg, sizeof parsed.status_msg,
-                 "已自动迁移旧版键位至 v1.1.4 崛起默认 (ini_version=%d)", PAD_INI_VERSION);
-        riseaim_log("[riseaim/pad] migrated v1.1.0 keys -> v1.1.4 defaults (ini_version=%d pad_walk=%d run_l3=%d dpad_sw=%d)\n",
+                 "已自动迁移旧版键位至 v1.1.5 崛起默认 (ini_version=%d)", PAD_INI_VERSION);
+        riseaim_log("[riseaim/pad] migrated v1.1.0 keys -> v1.1.5 defaults (ini_version=%d pad_walk=%d run_l3=%d dpad_sw=%d)\n",
                     PAD_INI_VERSION, saw_pad_walk, saw_legacy_run_l3, saw_legacy_dpad_switch);
     } else if (parsed.ini_version < PAD_INI_VERSION) {
         parsed.ini_version = PAD_INI_VERSION;
@@ -769,11 +1280,12 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
     PadAction ca = PAD_ACT_AIM, cb = PAD_ACT_AIM;
     PadButton cbtn = PAD_BTN_NONE, cmod = PAD_BTN_NONE;
     if (check_conflicts_ex(&parsed, &ca, &cb, &cbtn, &cmod)) {
-        char cdesc[32];
+        PadLayout ceff = pad_effective_layout(&parsed);
+        char cdesc[48];
         if (cmod != PAD_BTN_NONE) {
-            snprintf(cdesc, sizeof cdesc, "%s+%s", pad_button_name(cmod), pad_button_name(cbtn));
+            snprintf(cdesc, sizeof cdesc, "%s+%s", pad_button_label(cmod, ceff), pad_button_label(cbtn, ceff));
         } else {
-            snprintf(cdesc, sizeof cdesc, "%s", pad_button_name(cbtn));
+            snprintf(cdesc, sizeof cdesc, "%s", pad_button_label(cbtn, ceff));
         }
         riseaim_log("[riseaim/pad] CONFLICT key=%s bound to both %s and %s -> rejecting conflicting [Gamepad] config\n",
                     cdesc, k_actions[ca].ini_key, k_actions[cb].ini_key);
@@ -799,8 +1311,9 @@ size_t pad_config_format_section(const PadConfig *cfg, char *buf, size_t sz) {
     if (!buf || !sz) return 0;
     size_t pos = 0;
     int w = snprintf(buf + pos, sz - pos,
-                     "[Gamepad]\nini_version=%d\nenabled=%d\n",
-                     PAD_INI_VERSION, cfg ? cfg->enabled : 1);
+                     "[Gamepad]\nini_version=%d\nenabled=%d\npad_layout=%s\n",
+                     PAD_INI_VERSION, cfg ? cfg->enabled : 1,
+                     pad_layout_ini_name(cfg ? cfg->layout_mode : PAD_LAYOUT_AUTO));
     if (w > 0) pos += (size_t)w;
     for (int a = 0; a < PAD_ACT_COUNT && pos + 1 < sz; a++) {
         char v[64];
@@ -1034,26 +1547,47 @@ void pad_eval_ownership(const PadConfig *cfg, const RiseGameOpts *opts,
     if (chat_bound) taken++;
     out->taken_count = taken;
 
+    PadLayout eff = pad_effective_layout(cfg);
     int dpad_cam = opts->valid ? opts->dpad_is_cam : 0;
     const char *dpad_cn = dpad_cam ? "视角" : "狩技";
     const char *dpad_en = dpad_cam ? "camera" : "arts";
     const char *chat_key = (opts->valid && opts->ctrl_type == 1) ? "-" :
                            (opts->valid && opts->lr_act != 0) ? "R" : "ZR";
+    const char *chat_ui_key = chat_key;
+    if (eff == PAD_LAYOUT_SWITCH) {
+        chat_ui_key = (opts->valid && opts->ctrl_type == 1) ? pad_layout_menu_back_label(eff) :
+                      (opts->valid && opts->lr_act != 0) ? "R" : "ZR";
+    } else if (eff == PAD_LAYOUT_PS4) {
+        chat_ui_key = (opts->valid && opts->ctrl_type == 1) ? pad_layout_menu_back_label(eff) :
+                      (opts->valid && opts->lr_act != 0) ? "R1" : "R2";
+    }
 
     snprintf(out->taken_ui, sizeof out->taken_ui,
              "接管控件：%d 项（瞄准/射击/收刀/装填/翻滚/交互/蹲射/蹲下/锁定/功能键组合/狩技1-3/奔跑%s）",
              taken, chat_bound ? "/聊天" : "");
 
     if (!chat_bound) {
-        snprintf(out->native_kept_ui, sizeof out->native_kept_ui,
-                 "保留原生：聊天(%s)、方向键(%s)、+键、L/R键", chat_key, dpad_cn);
+        if (eff == PAD_LAYOUT_XBOX) {
+            snprintf(out->native_kept_ui, sizeof out->native_kept_ui,
+                     "保留原生：聊天(%s)、方向键(%s)、+键", chat_key, dpad_cn);
+        } else {
+            snprintf(out->native_kept_ui, sizeof out->native_kept_ui,
+                     "保留原生：聊天(%s)、方向键(%s)、菜单(%s)",
+                     chat_ui_key, dpad_cn, pad_layout_menu_pair_label(eff));
+        }
         snprintf(out->native_kept_log, sizeof out->native_kept_log,
-                 "chat(%s),dpad(%s),pluskey,lrkey", chat_key, dpad_en);
+                 "chat(%s),dpad(%s),pluskey", chat_key, dpad_en);
     } else {
-        snprintf(out->native_kept_ui, sizeof out->native_kept_ui,
-                 "保留原生：方向键(%s)、+键、L/R键", dpad_cn);
+        if (eff == PAD_LAYOUT_XBOX) {
+            snprintf(out->native_kept_ui, sizeof out->native_kept_ui,
+                     "保留原生：方向键(%s)、+键", dpad_cn);
+        } else {
+            snprintf(out->native_kept_ui, sizeof out->native_kept_ui,
+                     "保留原生：方向键(%s)、菜单(%s)",
+                     dpad_cn, pad_layout_menu_pair_label(eff));
+        }
         snprintf(out->native_kept_log, sizeof out->native_kept_log,
-                 "dpad(%s),pluskey,lrkey", dpad_en);
+                 "dpad(%s),pluskey", dpad_en);
     }
 
     if (opts->valid) {
@@ -1092,12 +1626,14 @@ void pad_eval_ownership(const PadConfig *cfg, const RiseGameOpts *opts,
                     out->action_override[a] = 1;
                     out->override_count++;
                     snprintf(out->action_note[a], sizeof out->action_note[a],
-                             "已覆盖原生: arts(ZL+%s)（Mod优先）", pad_button_name(face));
+                             "已覆盖原生: arts(%s+%s)（Mod优先）",
+                             pad_button_label(PAD_BTN_LT, eff), pad_button_label(face, eff));
                     if (log_overrides) {
                         riseaim_log("[riseaim/own] override native=arts(ZL+%s) action=%s\n",
                                     pad_button_name(face), k_actions[a].ini_key);
-                        riseaim_log("[riseaim/pad] CONFLICT-GAMEOPT key=ZL+%s native=arts(ZL+%s) action=%s (mod takes priority)\n",
-                                    pad_button_name(face), pad_button_name(face), k_actions[a].ini_key);
+                        riseaim_log("[riseaim/pad] CONFLICT-GAMEOPT key=%s+%s native=arts(ZL+%s) action=%s (mod takes priority)\n",
+                                    pad_button_label(PAD_BTN_LT, eff), pad_button_label(face, eff),
+                                    pad_button_name(face), k_actions[a].ini_key);
                     }
                     break;
                 }
@@ -1108,12 +1644,12 @@ void pad_eval_ownership(const PadConfig *cfg, const RiseGameOpts *opts,
                 out->action_override[a] = 1;
                 out->override_count++;
                 snprintf(out->action_note[a], sizeof out->action_note[a],
-                         "已覆盖原生: %s(%s)（Mod优先）", dpad_cn, pad_button_name(k));
+                         "已覆盖原生: %s(%s)（Mod优先）", dpad_cn, pad_button_label(k, eff));
                 if (log_overrides) {
                     riseaim_log("[riseaim/own] override native=%s(%s) action=%s\n",
-                                dpad_en, pad_button_name(k), k_actions[a].ini_key);
+                                dpad_en, pad_button_label(k, eff), k_actions[a].ini_key);
                     riseaim_log("[riseaim/pad] CONFLICT-GAMEOPT key=%s native=%s action=%s (mod takes priority)\n",
-                                pad_button_name(k), dpad_en, k_actions[a].ini_key);
+                                pad_button_label(k, eff), dpad_en, k_actions[a].ini_key);
                 }
                 break;
             }
@@ -1135,7 +1671,9 @@ void pad_eval_ownership(const PadConfig *cfg, const RiseGameOpts *opts,
             if (on_func) {
                 out->art_on_func_warn = 1;
                 snprintf(out->art_func_warn_ui, sizeof out->art_func_warn_ui,
-                         "狩技绑定在功能键上，与快捷轮盘/切道具重叠，建议改用 RB+X/Y/B");
+                         "狩技绑定在功能键上，与快捷轮盘/切道具重叠，建议改用 %s+%s/%s/%s",
+                         pad_button_label(PAD_BTN_RB, eff), pad_button_label(PAD_BTN_X, eff),
+                         pad_button_label(PAD_BTN_Y, eff), pad_button_label(PAD_BTN_B, eff));
                 if (log_overrides) {
                     riseaim_log("[riseaim/pad] WARN %s (action=%s)\n",
                                 out->art_func_warn_ui, k_actions[a].ini_key);
@@ -1255,13 +1793,20 @@ static void log_active_summary(const PadConfig *cfg, const char *tag) {
     pad_config_format_action(cfg, PAD_ACT_ART2, a2_s, sizeof a2_s);
     pad_config_format_action(cfg, PAD_ACT_ART3, a3_s, sizeof a3_s);
     pad_config_format_action(cfg, PAD_ACT_CHAT, chat_s, sizeof chat_s);
-    riseaim_log("[riseaim/pad] %s ver=%d en=%d aim=%s shoot=%s sheathe=%s reload=%s dodge=%s interact=%s crouch=%s sneak=%s lock=%s func=%s run=%s\n",
-                tag, cfg->ini_version, cfg->enabled, aim_s, shoot_s, sheathe_s, reload_s, dodge_s,
+    riseaim_log("[riseaim/pad] %s ver=%d en=%d pad_layout=%s eff=%s aim=%s shoot=%s sheathe=%s reload=%s dodge=%s interact=%s crouch=%s sneak=%s lock=%s func=%s run=%s\n",
+                tag, cfg->ini_version, cfg->enabled,
+                pad_layout_ini_name(cfg->layout_mode),
+                pad_layout_ini_name(pad_effective_layout(cfg)),
+                aim_s, shoot_s, sheathe_s, reload_s, dodge_s,
                 interact_s, crouch_s, sneak_s, lock_s, func_s, run_s);
     riseaim_log("[riseaim/pad] %s ammo=%s/%s item=%s/%s arts=%s/%s/%s chat=%s\n",
                 tag, au_s, ad_s, il_s, ir_s, a1_s, a2_s, a3_s, chat_s);
     riseaim_log("[riseaim/pad] %s sens cam=%.2f aim=%.2f crouch=%.2f\n",
                 tag, (double)cfg->cam_sens, (double)cfg->aim_sens, (double)cfg->crouch_sens);
+    if (cfg->layout_mode != PAD_LAYOUT_AUTO) {
+        riseaim_log("[riseaim/pad] layout=%s src=manual\n",
+                    pad_layout_ini_name(cfg->layout_mode));
+    }
 }
 
 static int load_from_disk_locked(int is_reload) {
@@ -1269,6 +1814,7 @@ static int load_from_disk_locked(int is_reload) {
     int missing = (txt == NULL);
     if (missing && !is_reload && g_ini_path[0]) {
         pad_config_defaults(&g_cfg);
+        InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
         int gen = write_full_default_ini_locked();
         riseaim_log("[riseaim/pad] generated default rise_aim.ini (ini_version=%d ok=%d)\n",
                     PAD_INI_VERSION, gen);
@@ -1280,6 +1826,7 @@ static int load_from_disk_locked(int is_reload) {
     int ok = pad_config_parse_text(txt ? txt : "", &g_cfg, &next);
     free(txt);
     g_cfg = next;
+    InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
 
     if (ok && g_cfg.migrated_from_legacy && g_ini_path[0]) {
         save_ini_locked(&g_cfg);
@@ -1400,11 +1947,15 @@ int pad_config_set_slot_combo(PadAction act, int slot, PadButton btn,
     PadButton cbtn = PAD_BTN_NONE, cmod = PAD_BTN_NONE;
     if (check_conflicts_ex(&cand, &ca, &cb, &cbtn, &cmod)) {
         PadAction other = (ca == act) ? cb : ca;
-        char cdesc[32];
+        PadLayout ceff = (cand.layout_mode != PAD_LAYOUT_AUTO) ? cand.layout_mode : g_pad_det.detected;
+        if (ceff != PAD_LAYOUT_XBOX && ceff != PAD_LAYOUT_SWITCH && ceff != PAD_LAYOUT_PS4) {
+            ceff = PAD_LAYOUT_XBOX;
+        }
+        char cdesc[48];
         if (cmod != PAD_BTN_NONE) {
-            snprintf(cdesc, sizeof cdesc, "%s+%s", pad_button_name(cmod), pad_button_name(cbtn));
+            snprintf(cdesc, sizeof cdesc, "%s+%s", pad_button_label(cmod, ceff), pad_button_label(cbtn, ceff));
         } else {
-            snprintf(cdesc, sizeof cdesc, "%s", pad_button_name(cbtn));
+            snprintf(cdesc, sizeof cdesc, "%s", pad_button_label(cbtn, ceff));
         }
         char msg[256];
         int art_on_func = (act >= PAD_ACT_ART1 && act <= PAD_ACT_ART3) &&
@@ -1414,7 +1965,9 @@ int pad_config_set_slot_combo(PadAction act, int slot, PadButton btn,
                              (g_cfg.keys[PAD_ACT_FUNC][1] != PAD_BTN_NONE && mod_btn == g_cfg.keys[PAD_ACT_FUNC][1]))));
         if (art_on_func) {
             snprintf(msg, sizeof msg,
-                     "狩技绑定在功能键上，与快捷轮盘/切道具重叠，建议改用 RB+X/Y/B (CONFLICT: %s -> %s)",
+                     "狩技绑定在功能键上，与快捷轮盘/切道具重叠，建议改用 %s+%s/%s/%s (CONFLICT: %s -> %s)",
+                     pad_button_label(PAD_BTN_RB, ceff), pad_button_label(PAD_BTN_X, ceff),
+                     pad_button_label(PAD_BTN_Y, ceff), pad_button_label(PAD_BTN_B, ceff),
                      cdesc, k_actions[other].ini_key);
         } else {
             snprintf(msg, sizeof msg, "CONFLICT: %s already bound to %s",
@@ -1430,10 +1983,22 @@ int pad_config_set_slot_combo(PadAction act, int slot, PadButton btn,
         return 0;
     }
 
-    char vdesc[32];
-    pad_config_format_slot(&cand, act, slot, vdesc, sizeof vdesc);
-    if (slot == 1 && cand.keys[act][1] == PAD_BTN_NONE) {
-        pad_config_format_slot(&cand, act, 0, vdesc, sizeof vdesc);
+    char vdesc[48];
+    PadLayout veff = (cand.layout_mode != PAD_LAYOUT_AUTO) ? cand.layout_mode : g_pad_det.detected;
+    if (veff != PAD_LAYOUT_XBOX && veff != PAD_LAYOUT_SWITCH && veff != PAD_LAYOUT_PS4) {
+        veff = PAD_LAYOUT_XBOX;
+    }
+    int fmt_slot = (slot == 1 && cand.keys[act][1] == PAD_BTN_NONE) ? 0 : slot;
+    {
+        PadButton fk = cand.keys[act][fmt_slot];
+        PadButton fm = cand.combo[act][fmt_slot];
+        if (fk == PAD_BTN_NONE) {
+            snprintf(vdesc, sizeof vdesc, "None");
+        } else if (fm != PAD_BTN_NONE && fm != fk) {
+            snprintf(vdesc, sizeof vdesc, "%s+%s", pad_button_label(fm, veff), pad_button_label(fk, veff));
+        } else {
+            snprintf(vdesc, sizeof vdesc, "%s", pad_button_label(fk, veff));
+        }
     }
     cand.ini_version = PAD_INI_VERSION;
     cand.has_conflict = 0;
@@ -1515,6 +2080,49 @@ int pad_config_set_sens(PadSensKind kind, float val, int flush_disk,
     return 1;
 }
 
+int pad_config_set_layout(PadLayout mode, char *err_buf, size_t err_sz) {
+    if (err_buf && err_sz) err_buf[0] = '\0';
+    if (mode != PAD_LAYOUT_AUTO && mode != PAD_LAYOUT_XBOX &&
+        mode != PAD_LAYOUT_SWITCH && mode != PAD_LAYOUT_PS4) {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "Invalid pad_layout");
+        return 0;
+    }
+
+    AcquireSRWLockExclusive(&g_pad_lock);
+    g_cfg.layout_mode = mode;
+    InterlockedExchange(&g_cfg_layout_mode, (LONG)mode);
+    g_cfg.ini_version = PAD_INI_VERSION;
+    PadLayout det = g_pad_det.detected;
+    if (det != PAD_LAYOUT_XBOX && det != PAD_LAYOUT_SWITCH && det != PAD_LAYOUT_PS4) {
+        det = PAD_LAYOUT_XBOX;
+    }
+    PadLayout eff = (mode != PAD_LAYOUT_AUTO) ? mode : det;
+    int saved = 1;
+    if (!pad_config_is_deleted()) {
+        saved = save_ini_locked(&g_cfg);
+    }
+    if (mode == PAD_LAYOUT_AUTO) {
+        snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
+                 "手柄布局已切换为自动 (当前生效: %s，键位绑定不变)",
+                 pad_layout_ui_title(eff));
+    } else {
+        snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
+                 "手柄布局已手动切换为 %s (键位绑定不变)",
+                 pad_layout_ui_title(eff));
+    }
+    g_cfg.status_is_err = 0;
+    ReleaseSRWLockExclusive(&g_pad_lock);
+
+    if (mode != PAD_LAYOUT_AUTO) {
+        riseaim_log("[riseaim/pad] layout=%s src=manual (saved=%d)\n",
+                    pad_layout_ini_name(mode), saved);
+    } else {
+        riseaim_log("[riseaim/pad] layout=%s src=auto (detected=%s saved=%d)\n",
+                    pad_layout_ini_name(eff), pad_layout_ini_name(det), saved);
+    }
+    return 1;
+}
+
 int pad_config_flush_ini(void) {
     if (pad_config_is_deleted()) return 0;
     AcquireSRWLockExclusive(&g_pad_lock);
@@ -1527,6 +2135,7 @@ int pad_config_reset_defaults(char *err_buf, size_t err_sz) {
     if (err_buf && err_sz) err_buf[0] = '\0';
     AcquireSRWLockExclusive(&g_pad_lock);
     pad_config_defaults(&g_cfg);
+    InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
     int saved = write_full_default_ini_locked();
     snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
              saved ? "已恢复崛起默认键位 (rise_aim.ini 已重置)" : "已恢复崛起默认键位 (内存生效)");
@@ -1551,6 +2160,7 @@ int pad_config_delete_local_ini(char *err_buf, size_t err_sz) {
     InterlockedExchange(&g_ini_deleted, 1);
     g_last_attr_valid = 0;
     pad_config_defaults(&g_cfg);
+    InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
     snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
              deleted ? "已清除本地 rise_aim.ini，重启游戏将自动重新生成默认配置"
                      : "清除本地配置失败 (文件可能被占用)");
@@ -1572,6 +2182,7 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
     RiseGateDiag gate_snap = g_gate_diag;
     RiseArtStatus art_snap = g_art_status;
     RiseSensLive sens_snap = g_sens_live;
+    RisePadDetectInfo det_snap = g_pad_det;
     int ini_del = pad_config_is_deleted();
     if (g_ini_path[0]) {
         snprintf(diag_path, sizeof diag_path, "%s", g_ini_path);
@@ -1599,13 +2210,30 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     fprintf(f, "=== Rise Aim (崛起重弩手感 Mod) Diagnostics ===\n");
-    fprintf(f, "version: v1.1.4\n");
+    fprintf(f, "version: v1.1.5\n");
     fprintf(f, "timestamp: %04u-%02u-%02u %02u:%02u:%02u\n",
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     fprintf(f, "port_version: %s (known=%d accepted=%d)\n",
             sym_effective_port(), (int)sym_port_is_known(), (int)sym_port_accepted());
     fprintf(f, "ini_path: %s (deleted_pending_restart=%d)\n\n",
             g_ini_path[0] ? g_ini_path : "(none)", ini_del);
+
+    {
+        PadLayout eff_d = (cfg_snap.layout_mode != PAD_LAYOUT_AUTO) ? cfg_snap.layout_mode : det_snap.detected;
+        if (eff_d != PAD_LAYOUT_XBOX && eff_d != PAD_LAYOUT_SWITCH && eff_d != PAD_LAYOUT_PS4) {
+            eff_d = PAD_LAYOUT_XBOX;
+        }
+        fprintf(f, "[Gamepad Controller & Layout]\n");
+        fprintf(f, "pad_layout=%s effective_layout=%s src=%s sdl_ok=%d connected=%d\n",
+                pad_layout_ini_name(cfg_snap.layout_mode),
+                pad_layout_ini_name(eff_d),
+                cfg_snap.layout_mode != PAD_LAYOUT_AUTO ? "manual" : det_snap.src,
+                det_snap.sdl_ok, det_snap.connected);
+        fprintf(f, "detected_type=%s name=\"%s\" vid=%04X pid=%04X menu_keys=%s\n\n",
+                det_snap.type_tag, det_snap.name,
+                (unsigned)det_snap.vid, (unsigned)det_snap.pid,
+                pad_layout_menu_pair_label(eff_d));
+    }
 
     fprintf(f, "[GameOptions Page 3 (Read-Only)]\n");
     fprintf(f, "valid=%d\n", opts_snap.valid);

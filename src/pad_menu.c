@@ -28,6 +28,7 @@ extern void riseaim_log(const char *fmt, ...);
 #define IMGUI_COL_WIDTH_FIXED      (1 << 4)
 #define IMGUI_KEY_ESCAPE           526
 #define IMGUI_STYLEVAR_FRAME_PAD   11
+#define IMGUI_STYLEVAR_ITEM_SPACE  14
 #define IMGUI_STYLEVAR_CELL_PAD    17
 
 #define FORGE_IMGUI_RENDER      1
@@ -70,6 +71,12 @@ typedef void  (*fn_igPushStyleVar_Vec2)(int idx, PadImVec2 val);
 typedef void  (*fn_igPopStyleVar)(int count);
 typedef bool  (*fn_igSliderFloat)(const char *label, float *v, float v_min, float v_max, const char *format, int flags);
 typedef void  (*fn_igSetNextItemWidth)(float item_width);
+typedef bool  (*fn_igBeginCombo)(const char *label, const char *preview_value, int flags);
+typedef void  (*fn_igEndCombo)(void);
+typedef bool  (*fn_igSelectable_Bool)(const char *label, bool selected, int flags, PadImVec2 size);
+typedef void *(*fn_igGetFont)(void);
+typedef bool  (*fn_ImFont_IsGlyphInFont)(void *self, unsigned short c);
+typedef void  (*fn_ImFont_AddRemapChar)(void *self, unsigned short from_codepoint, unsigned short to_codepoint);
 
 static fn_igBegin p_igBegin;
 static fn_igEnd p_igEnd;
@@ -105,6 +112,13 @@ static fn_igPushStyleVar_Vec2 p_igPushStyleVar_Vec2;
 static fn_igPopStyleVar p_igPopStyleVar;
 static fn_igSliderFloat p_igSliderFloat;
 static fn_igSetNextItemWidth p_igSetNextItemWidth;
+static fn_igBeginCombo p_igBeginCombo;
+static fn_igEndCombo p_igEndCombo;
+static fn_igSelectable_Bool p_igSelectable_Bool;
+static fn_igGetFont p_igGetFont;
+static fn_ImFont_IsGlyphInFont p_ImFont_IsGlyphInFont;
+static fn_ImFont_AddRemapChar p_ImFont_AddRemapChar;
+static void *g_remapped_font;
 
 typedef void (*fn_forge_imgui_run)(void *cpu, int kind);
 typedef int  (*fn_forge_plugin_titles)(const char **out, int max);
@@ -144,6 +158,140 @@ static uint64_t g_last_sens_save_ms = 0;
 static char g_ui_msg[256];
 static int g_ui_msg_err = 0;
 
+static uint64_t g_last_layout_poll_ms = 0;
+
+/* Test-only SDL3 virtual joystick harness (strictly inert unless MHGU_RISEAIM_TEST_CMD is set) */
+typedef struct TestVJoyDesc {
+    uint32_t version;
+    uint16_t type;
+    uint16_t padding;
+    uint16_t vendor_id;
+    uint16_t product_id;
+    uint16_t naxes;
+    uint16_t nbuttons;
+    uint16_t nballs;
+    uint16_t nhats;
+    uint16_t ntouchpads;
+    uint16_t nsensors;
+    uint16_t padding2[2];
+    uint32_t button_mask;
+    uint32_t axis_mask;
+    const char *name;
+    void *touchpads;
+    void *sensors;
+    void *userdata;
+    void *Update;
+    void *SetPlayerIndex;
+    void *Rumble;
+    void *RumbleTriggers;
+    void *SetLED;
+    void *SendEffect;
+    void *SetSensorsEnabled;
+    void *Cleanup;
+} TestVJoyDesc;
+_Static_assert(sizeof(TestVJoyDesc) == 136, "SDL_VirtualJoystickDesc size mismatch");
+
+static uint32_t g_test_vpad_jid = 0;
+static void *g_test_vpad_joy = NULL;
+static int g_test_chord_phase = 0;
+static int g_test_chord_mod = 0;
+static int g_test_chord_btn = 0;
+static int g_test_chord_ticks = 0;
+
+static void test_vpad_detach(void) {
+    HMODULE sdl = GetModuleHandleA("SDL3.dll");
+    if (!sdl) return;
+    typedef void (*fn_close_joy)(void *);
+    typedef bool (*fn_detach_vjoy)(uint32_t);
+    fn_close_joy p_close = (fn_close_joy)GetProcAddress(sdl, "SDL_CloseJoystick");
+    fn_detach_vjoy p_detach = (fn_detach_vjoy)GetProcAddress(sdl, "SDL_DetachVirtualJoystick");
+    if (g_test_vpad_joy && p_close) {
+        p_close(g_test_vpad_joy);
+        g_test_vpad_joy = NULL;
+    }
+    if (g_test_vpad_jid && p_detach) {
+        p_detach(g_test_vpad_jid);
+        g_test_vpad_jid = 0;
+    }
+}
+
+static void test_vpad_attach(uint16_t vid, uint16_t pid, const char *name) {
+    test_vpad_detach();
+    HMODULE sdl = GetModuleHandleA("SDL3.dll");
+    if (!sdl) return;
+    typedef uint32_t (*fn_attach_vjoy)(const TestVJoyDesc *);
+    typedef void *(*fn_open_joy)(uint32_t);
+    fn_attach_vjoy p_attach = (fn_attach_vjoy)GetProcAddress(sdl, "SDL_AttachVirtualJoystick");
+    fn_open_joy p_open = (fn_open_joy)GetProcAddress(sdl, "SDL_OpenJoystick");
+    if (!p_attach) return;
+    TestVJoyDesc d;
+    memset(&d, 0, sizeof d);
+    d.version = (uint32_t)sizeof d;
+    d.type = 1; /* SDL_JOYSTICK_TYPE_GAMEPAD */
+    d.vendor_id = vid;
+    d.product_id = pid;
+    d.naxes = 6;
+    d.nbuttons = 21;
+    d.name = name;
+    uint32_t jid = p_attach(&d);
+    if (jid) {
+        g_test_vpad_jid = jid;
+        if (p_open) g_test_vpad_joy = p_open(jid);
+        riseaim_log("[riseaim/test] vpad attached jid=%u name=\"%s\" vid=%04X pid=%04X\n",
+                    (unsigned)jid, name, (unsigned)vid, (unsigned)pid);
+    }
+}
+
+static void test_vpad_tick_chord(void) {
+    if (!g_test_chord_phase || !g_test_vpad_joy) return;
+    HMODULE sdl = GetModuleHandleA("SDL3.dll");
+    if (!sdl) return;
+    typedef bool (*fn_set_vbtn)(void *, int, bool);
+    fn_set_vbtn p_set = (fn_set_vbtn)GetProcAddress(sdl, "SDL_SetJoystickVirtualButton");
+    if (!p_set) {
+        g_test_chord_phase = 0;
+        return;
+    }
+    g_test_chord_ticks++;
+    if (g_test_chord_phase == 1) {
+        p_set(g_test_vpad_joy, g_test_chord_mod, true);
+        if (g_test_chord_ticks >= 4) {
+            g_test_chord_phase = 2;
+            g_test_chord_ticks = 0;
+        }
+    } else if (g_test_chord_phase == 2) {
+        p_set(g_test_vpad_joy, g_test_chord_mod, true);
+        p_set(g_test_vpad_joy, g_test_chord_btn, true);
+        if (g_test_chord_ticks >= 6) {
+            g_test_chord_phase = 3;
+            g_test_chord_ticks = 0;
+        }
+    } else {
+        p_set(g_test_vpad_joy, g_test_chord_btn, false);
+        p_set(g_test_vpad_joy, g_test_chord_mod, false);
+        g_test_chord_phase = 0;
+        g_test_chord_ticks = 0;
+    }
+}
+
+static void test_vpad_set_btn(int btn, bool down) {
+    if (!g_test_vpad_joy) return;
+    HMODULE sdl = GetModuleHandleA("SDL3.dll");
+    if (!sdl) return;
+    typedef bool (*fn_set_vbtn)(void *, int, bool);
+    fn_set_vbtn p_set = (fn_set_vbtn)GetProcAddress(sdl, "SDL_SetJoystickVirtualButton");
+    if (p_set) p_set(g_test_vpad_joy, btn, down);
+}
+
+static void test_vpad_set_axis(int axis, int16_t val) {
+    if (!g_test_vpad_joy) return;
+    HMODULE sdl = GetModuleHandleA("SDL3.dll");
+    if (!sdl) return;
+    typedef bool (*fn_set_vaxis)(void *, int, int16_t);
+    fn_set_vaxis p_set = (fn_set_vaxis)GetProcAddress(sdl, "SDL_SetJoystickVirtualAxis");
+    if (p_set) p_set(g_test_vpad_joy, axis, val);
+}
+
 static int consume_test_menu_cmd(void) {
     char cmd_path[MAX_PATH];
     DWORD n = GetEnvironmentVariableA("MHGU_RISEAIM_TEST_CMD", cmd_path, sizeof cmd_path);
@@ -162,7 +310,93 @@ static int consume_test_menu_cmd(void) {
     if (strncmp(buf, "delete", 6) == 0) return 2;
     if (strncmp(buf, "diag", 4) == 0) return 3;
     if (strncmp(buf, "reload", 6) == 0) return 4;
+    if (strncmp(buf, "layout_auto", 11) == 0) return 10;
+    if (strncmp(buf, "layout_xbox", 11) == 0) return 11;
+    if (strncmp(buf, "layout_switch", 13) == 0) return 12;
+    if (strncmp(buf, "layout_ps4", 10) == 0) return 13;
+    if (strncmp(buf, "redetect", 8) == 0) return 14;
+    if (strncmp(buf, "vpad_xbox", 9) == 0) return 20;
+    if (strncmp(buf, "vpad_switch", 11) == 0) return 21;
+    if (strncmp(buf, "vpad_ps4", 8) == 0) return 22;
+    if (strncmp(buf, "vpad_none", 9) == 0) return 23;
+    if (strncmp(buf, "vpad_chord_lb_x", 15) == 0) return 24;
+    if (strncmp(buf, "vpad_chord_rb_x", 15) == 0) return 25;
+    if (strncmp(buf, "vpad_chord_rb_y", 15) == 0) return 26;
+    if (strncmp(buf, "vpad_chord_rb_b", 15) == 0) return 27;
+    if (strncmp(buf, "vpad_rb_down", 12) == 0) return 30;
+    if (strncmp(buf, "vpad_rb_up", 10) == 0) return 31;
+    if (strncmp(buf, "vpad_lt_down", 12) == 0) return 32;
+    if (strncmp(buf, "vpad_lt_up", 10) == 0) return 33;
+    if (strncmp(buf, "vpad_rt_down", 12) == 0) return 34;
+    if (strncmp(buf, "vpad_rt_up", 10) == 0) return 35;
+    if (strncmp(buf, "vpad_lstick_up", 14) == 0) return 36;
+    if (strncmp(buf, "vpad_lstick_zero", 16) == 0) return 37;
     return 0;
+}
+
+static int g_pending_menu_test_cmd = 0;
+
+static void pump_bg_test_cmd(void) {
+    test_vpad_tick_chord();
+    int cmd = consume_test_menu_cmd();
+    if (!cmd) return;
+    if (cmd == 10) {
+        pad_config_set_layout(PAD_LAYOUT_AUTO, NULL, 0);
+    } else if (cmd == 11) {
+        pad_config_set_layout(PAD_LAYOUT_XBOX, NULL, 0);
+    } else if (cmd == 12) {
+        pad_config_set_layout(PAD_LAYOUT_SWITCH, NULL, 0);
+    } else if (cmd == 13) {
+        pad_config_set_layout(PAD_LAYOUT_PS4, NULL, 0);
+    } else if (cmd == 14) {
+        pad_layout_poll_sdl(1);
+    } else if (cmd == 20) {
+        test_vpad_attach(0x045Eu, 0x02EAu, "Xbox Wireless Controller");
+    } else if (cmd == 21) {
+        test_vpad_attach(0x057Eu, 0x2009u, "Nintendo Switch Pro Controller");
+    } else if (cmd == 22) {
+        test_vpad_attach(0x054Cu, 0x09CCu, "PS4 Controller");
+    } else if (cmd == 23) {
+        test_vpad_detach();
+    } else if (cmd == 24) {
+        g_test_chord_mod = 9;  /* SDL_GAMEPAD_BUTTON_LEFT_SHOULDER */
+        g_test_chord_btn = 2;  /* SDL_GAMEPAD_BUTTON_WEST */
+        g_test_chord_phase = 1;
+        g_test_chord_ticks = 0;
+    } else if (cmd == 25) {
+        g_test_chord_mod = 10; /* SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER */
+        g_test_chord_btn = 2;  /* SDL_GAMEPAD_BUTTON_WEST */
+        g_test_chord_phase = 1;
+        g_test_chord_ticks = 0;
+    } else if (cmd == 26) {
+        g_test_chord_mod = 10; /* SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER */
+        g_test_chord_btn = 3;  /* SDL_GAMEPAD_BUTTON_NORTH */
+        g_test_chord_phase = 1;
+        g_test_chord_ticks = 0;
+    } else if (cmd == 27) {
+        g_test_chord_mod = 10; /* SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER */
+        g_test_chord_btn = 1;  /* SDL_GAMEPAD_BUTTON_EAST */
+        g_test_chord_phase = 1;
+        g_test_chord_ticks = 0;
+    } else if (cmd == 30) {
+        test_vpad_set_btn(10, true);
+    } else if (cmd == 31) {
+        test_vpad_set_btn(10, false);
+    } else if (cmd == 32) {
+        test_vpad_set_axis(4, 30000);
+    } else if (cmd == 33) {
+        test_vpad_set_axis(4, -32768);
+    } else if (cmd == 34) {
+        test_vpad_set_axis(5, 30000);
+    } else if (cmd == 35) {
+        test_vpad_set_axis(5, -32768);
+    } else if (cmd == 36) {
+        test_vpad_set_axis(1, -30000);
+    } else if (cmd == 37) {
+        test_vpad_set_axis(1, 0);
+    } else {
+        g_pending_menu_test_cmd = cmd;
+    }
 }
 
 int pad_menu_is_capturing(void) {
@@ -343,7 +577,7 @@ static void step_slot(const PadConfig *cfg, PadAction act, int slot, int dir) {
     char err[256] = "";
     if (pad_config_set_slot(act, slot, nb, err, sizeof err)) {
         snprintf(g_ui_msg, sizeof g_ui_msg, "已保存 / Saved: %s -> %s",
-                 pad_action_ini_key(act), pad_button_name(nb));
+                 pad_action_ini_key(act), pad_button_label(nb, pad_effective_layout(cfg)));
         g_ui_msg_err = 0;
     } else {
         snprintf(g_ui_msg, sizeof g_ui_msg, "%s", err);
@@ -423,26 +657,147 @@ static void draw_sens_row(float sc, const char *label, const char *id_suffix,
     }
 }
 
+static void ensure_font_symbol_remaps(void) {
+    if (!p_igGetFont || !p_ImFont_IsGlyphInFont || !p_ImFont_AddRemapChar) return;
+    void *font = p_igGetFont();
+    if (!font || font == g_remapped_font) return;
+    /* Stock mhgurecomp-cjk.otf has ○□△−╳▼ but omits ✕(U+2715) and ▾(U+25BE).
+     * Remap missing symbols to crisp geometric equivalents before first draw so zero '?' appear. */
+    if (!p_ImFont_IsGlyphInFont(font, 0x2715u)) {
+        if (p_ImFont_IsGlyphInFont(font, 0x2573u)) {
+            p_ImFont_AddRemapChar(font, 0x2715u, 0x2573u); /* ╳ */
+        } else {
+            p_ImFont_AddRemapChar(font, 0x2715u, 0x00D7u); /* × */
+        }
+    }
+    if (!p_ImFont_IsGlyphInFont(font, 0x25BEu) && p_ImFont_IsGlyphInFont(font, 0x25BCu)) {
+        p_ImFont_AddRemapChar(font, 0x25BEu, 0x25BCu); /* ▼ */
+    }
+    g_remapped_font = font;
+}
+
+static void draw_layout_selector_row(float sc, const PadConfig *cfg, const RisePadDetectInfo *det) {
+    PadImVec4 col_title = {0.45f, 0.85f, 1.0f, 1.0f};
+    PadImVec4 col_ok    = {0.40f, 0.92f, 0.45f, 1.0f};
+    PadImVec4 col_dim   = {0.72f, 0.78f, 0.86f, 1.0f};
+
+    p_igAlignTextToFramePadding();
+    p_igTextColored(col_title, "手柄类型");
+    p_igSameLine(0.0f, 6.0f * sc);
+
+    const char *preview = (cfg->layout_mode == PAD_LAYOUT_XBOX)   ? "Xbox\xe2\x96\xbe" :
+                          (cfg->layout_mode == PAD_LAYOUT_SWITCH) ? "Switch Pro\xe2\x96\xbe" :
+                          (cfg->layout_mode == PAD_LAYOUT_PS4)    ? "PS4\xe2\x96\xbe" :
+                                                                    "自动\xe2\x96\xbe";
+    static const PadLayout k_modes[4] = {
+        PAD_LAYOUT_AUTO, PAD_LAYOUT_XBOX, PAD_LAYOUT_SWITCH, PAD_LAYOUT_PS4
+    };
+    static const char *const k_mode_labels[4] = {
+        "自动 (Auto)",
+        "Xbox (A/B/X/Y · LB/LT)",
+        "Switch Pro (B/A/Y/X · L/ZL)",
+        "PS4 (\xe2\x9c\x95/\xe2\x97\x8b/\xe2\x96\xa1/\xe2\x96\xb3 · L1/L2)"
+    };
+
+    if (p_igBeginCombo && p_igEndCombo && p_igSelectable_Bool) {
+        if (p_igSetNextItemWidth) p_igSetNextItemWidth(116.0f * sc);
+        if (p_igBeginCombo("##pad_layout", preview, 0)) {
+            PadImVec2 zero = {0.0f, 0.0f};
+            for (int i = 0; i < 4; i++) {
+                bool sel = (cfg->layout_mode == k_modes[i]);
+                if (p_igSelectable_Bool(k_mode_labels[i], sel, 0, zero)) {
+                    char err[128] = "";
+                    if (pad_config_set_layout(k_modes[i], err, sizeof err)) {
+                        PadConfig latest;
+                        pad_config_get(&latest);
+                        snprintf(g_ui_msg, sizeof g_ui_msg, "%s", latest.status_msg);
+                        g_ui_msg_err = 0;
+                    }
+                }
+            }
+            p_igEndCombo();
+        }
+    } else {
+        char btn_lbl[48];
+        snprintf(btn_lbl, sizeof btn_lbl, "%s##pad_layout_btn", preview);
+        PadImVec2 bsz = {116.0f * sc, 0.0f};
+        if (p_igButton(btn_lbl, bsz)) {
+            PadLayout next = (PadLayout)(((int)cfg->layout_mode + 1) % 4);
+            pad_config_set_layout(next, NULL, 0);
+            PadConfig latest;
+            pad_config_get(&latest);
+            snprintf(g_ui_msg, sizeof g_ui_msg, "%s", latest.status_msg);
+            g_ui_msg_err = 0;
+        }
+    }
+
+    p_igSameLine(0.0f, 8.0f * sc);
+    PadLayout eff = pad_effective_layout(cfg);
+    if (det && det->connected) {
+        const char *det_title = (strcmp(det->type_tag, "unknown") == 0)
+                                ? "未知(默认Xbox)"
+                                : pad_layout_ui_title(det->detected);
+        const char *src_tag = (strcmp(det->src, "vid") == 0) ? "VID" :
+                              (strcmp(det->src, "sdl") == 0) ? "SDL" : "Fallback";
+        if (cfg->layout_mode == PAD_LAYOUT_AUTO) {
+            p_igTextColored(col_ok, "当前识别：%s（%s VID %04X PID %04X）",
+                            det_title, src_tag, (unsigned)det->vid, (unsigned)det->pid);
+        } else {
+            p_igTextColored(col_dim, "当前识别：%s（%s VID %04X PID %04X）· 手动：%s",
+                            det_title, src_tag, (unsigned)det->vid, (unsigned)det->pid,
+                            pad_layout_ui_title(eff));
+        }
+    } else if (cfg->layout_mode == PAD_LAYOUT_AUTO) {
+        p_igTextColored(col_dim, "当前识别：未检测到手柄（默认 Xbox）");
+    } else {
+        p_igTextColored(col_ok, "当前识别：未检测到手柄 · 手动：%s", pad_layout_ui_title(eff));
+    }
+
+    p_igSameLine(0.0f, 8.0f * sc);
+    if (p_igSmallButton("重新识别##redetect_pad")) {
+        pad_layout_poll_sdl(1);
+        RisePadDetectInfo fresh;
+        pad_layout_get_detect(&fresh);
+        if (fresh.connected) {
+            snprintf(g_ui_msg, sizeof g_ui_msg, "已重新识别手柄: %s (VID %04X PID %04X)",
+                     pad_layout_ui_title(fresh.detected), (unsigned)fresh.vid, (unsigned)fresh.pid);
+        } else {
+            snprintf(g_ui_msg, sizeof g_ui_msg, "未检测到已连接手柄，使用默认 Xbox 布局");
+        }
+        g_ui_msg_err = 0;
+    }
+}
+
 static void draw_gamepad_contents(float sc, const char *table_id) {
+    ensure_font_symbol_remaps();
+
+    uint64_t now_ms = GetTickCount64();
+    if (!g_last_layout_poll_ms || now_ms - g_last_layout_poll_ms >= 250ull) {
+        g_last_layout_poll_ms = now_ms;
+        pad_layout_poll_sdl(0);
+    }
+
     PadConfig cfg;
     RiseGameOpts gopts;
     RiseOwnership own;
     RiseArtStatus art_st;
     RiseGateDiag gate_dg;
     RiseSensLive sens_live;
+    RisePadDetectInfo pad_det;
     pad_config_get(&cfg);
     pad_gameopts_get(&gopts);
     pad_eval_ownership(&cfg, &gopts, &own, 0);
     pad_diag_get_art(&art_st);
     pad_diag_get_gate(&gate_dg);
     pad_diag_get_sens_live(&sens_live);
+    pad_layout_get_detect(&pad_det);
+    PadLayout eff_layout = pad_effective_layout(&cfg);
 
     if (g_sens_dirty) {
-        uint64_t now = GetTickCount64();
-        if (!g_last_sens_save_ms || now - g_last_sens_save_ms >= 250ull) {
+        if (!g_last_sens_save_ms || now_ms - g_last_sens_save_ms >= 250ull) {
             pad_config_flush_ini();
             g_sens_dirty = 0;
-            g_last_sens_save_ms = now;
+            g_last_sens_save_ms = now_ms;
         }
     }
 
@@ -452,13 +807,21 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     PadImVec4 col_err   = {1.00f, 0.38f, 0.38f, 1.0f};
     PadImVec4 col_dim   = {0.72f, 0.78f, 0.86f, 1.0f};
 
-    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.4 · 手柄自定义键位（接管制 · 仅任务内持重弩生效 · art_delivery=%s）",
+    int pushed_outer = 0;
+    if (p_igPushStyleVar_Vec2 && p_igPopStyleVar) {
+        PadImVec2 ispace = {6.0f * sc, 2.5f * sc};
+        p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_ITEM_SPACE, ispace);
+        pushed_outer = 1;
+    }
+
+    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.5 · 手柄自定义键位（接管制 · 仅任务内持重弩生效 · art_delivery=%s）",
                     art_st.delivery[0] ? art_st.delivery : "native");
     p_igTextColored(col_ok, "%s", own.taken_ui);
     p_igTextColored(col_title, "%s", own.native_kept_ui);
     p_igTextColored(col_dim, "%s", own.gameopt_ui);
     if (gate_dg.valid && (gate_dg.overlay || gate_dg.overlay_suppress_transitions > 0u)) {
-        p_igTextColored(col_dim, "覆层提示: 打开 F1 设置/金手指或 Insert 菜单时宿主会暂置 suppress=1，关闭覆层后自动恢复任务内接管 (taken=14)");
+        p_igTextColored(col_dim, "覆层提示: 打开 F1 (%s) 设置或 Insert 菜单时宿主暂置 suppress=1，关闭后恢复接管 (taken=14)",
+                        pad_layout_menu_pair_label(eff_layout));
     }
     if (own.art_on_func_warn) {
         p_igTextColored(col_warn, "警告: %s", own.art_func_warn_ui);
@@ -476,10 +839,24 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     }
     p_igSeparator();
 
+    if (p_igPushStyleVar_Vec2 && p_igPopStyleVar) {
+        PadImVec2 lpad = {4.0f * sc, 1.5f * sc};
+        p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_FRAME_PAD, lpad);
+        draw_layout_selector_row(sc, &cfg, &pad_det);
+        p_igPopStyleVar(1);
+    } else {
+        draw_layout_selector_row(sc, &cfg, &pad_det);
+    }
+    pad_config_get(&cfg);
+    eff_layout = pad_effective_layout(&cfg);
+
     if (InterlockedCompareExchange(&g_cap_active, 0, 0)) {
         if (g_cap_action != PAD_ACT_FUNC) {
-            p_igTextColored(col_warn, "请按手柄按键绑定 [%s] 槽位 %d（支持单键或组合键，如按住 LB/RB 再按 X/Y/A/B）... (Esc 取消)",
-                            pad_action_label((PadAction)g_cap_action), g_cap_slot + 1);
+            p_igTextColored(col_warn, "请按手柄按键绑定 [%s] 槽位 %d（支持单键或组合键，如按住 %s/%s 再按 %s/%s/%s/%s）... (Esc 取消)",
+                            pad_action_label((PadAction)g_cap_action), g_cap_slot + 1,
+                            pad_button_label(PAD_BTN_LB, eff_layout), pad_button_label(PAD_BTN_RB, eff_layout),
+                            pad_button_label(PAD_BTN_X, eff_layout), pad_button_label(PAD_BTN_Y, eff_layout),
+                            pad_button_label(PAD_BTN_A, eff_layout), pad_button_label(PAD_BTN_B, eff_layout));
         } else {
             p_igTextColored(col_warn, "请按手柄按键以绑定 [%s] 槽位 %d（单个修饰键）... (按 Esc 取消)",
                             pad_action_label((PadAction)g_cap_action), g_cap_slot + 1);
@@ -491,15 +868,15 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     } else if (cfg.status_msg[0]) {
         p_igTextColored(col_ok, "状态: %s", cfg.status_msg);
     } else {
-        p_igTextColored(col_ok, "状态: 已就绪 (v1.1.4 崛起重弩手感 · 局外与聊天不接管)");
+        p_igTextColored(col_ok, "状态: 已就绪 (v1.1.5 崛起重弩手感 · 局外与聊天不接管)");
     }
 
     PadImVec2 tbl_sz = {0.0f, 0.0f};
     int tbl_flags = IMGUI_TBL_BORDERS_INNER_H | IMGUI_TBL_ROW_BG;
     int pushed_vars = 0;
     if (p_igPushStyleVar_Vec2 && p_igPopStyleVar) {
-        PadImVec2 cpad = {4.0f * sc, 1.5f * sc};
-        PadImVec2 fpad = {4.0f * sc, 1.5f * sc};
+        PadImVec2 cpad = {4.0f * sc, 1.1f * sc};
+        PadImVec2 fpad = {4.0f * sc, 1.1f * sc};
         p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_CELL_PAD, cpad);
         p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_FRAME_PAD, fpad);
         pushed_vars = 2;
@@ -566,9 +943,22 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
 
     p_igSeparator();
     p_igTextColored(col_title, "手柄右摇杆灵敏度（仅手柄 · 0.50~2.00 · 步进 0.05 · 优先级：蹲射 > 瞄准 > 视角）");
-    draw_sens_row(sc, "视角灵敏度 (平时转视角)", "cam", PAD_SENS_CAM, cfg.cam_sens);
-    draw_sens_row(sc, "瞄准灵敏度 (按住 LT)",   "aim", PAD_SENS_AIM, cfg.aim_sens);
-    draw_sens_row(sc, "蹲射灵敏度 (蹲射状态)",  "crh", PAD_SENS_CROUCH, cfg.crouch_sens);
+    {
+        int pushed_sens = 0;
+        if (p_igPushStyleVar_Vec2 && p_igPopStyleVar) {
+            PadImVec2 sfpad = {4.0f * sc, 1.5f * sc};
+            p_igPushStyleVar_Vec2(IMGUI_STYLEVAR_FRAME_PAD, sfpad);
+            pushed_sens = 1;
+        }
+        char aim_sens_lbl[64];
+        PadButton aim_btn = (cfg.keys[PAD_ACT_AIM][0] != PAD_BTN_NONE) ? cfg.keys[PAD_ACT_AIM][0] : PAD_BTN_LT;
+        snprintf(aim_sens_lbl, sizeof aim_sens_lbl, "瞄准灵敏度 (按住 %s)",
+                 pad_button_label(aim_btn, eff_layout));
+        draw_sens_row(sc, "视角灵敏度 (平时转视角)", "cam", PAD_SENS_CAM, cfg.cam_sens);
+        draw_sens_row(sc, aim_sens_lbl,              "aim", PAD_SENS_AIM, cfg.aim_sens);
+        draw_sens_row(sc, "蹲射灵敏度 (蹲射状态)",   "crh", PAD_SENS_CROUCH, cfg.crouch_sens);
+        if (pushed_sens) p_igPopStyleVar(1);
+    }
     {
         PadConfig latest;
         pad_config_get(&latest);
@@ -582,7 +972,9 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     }
 
     p_igSeparator();
-    int test_cmd = consume_test_menu_cmd();
+    int test_cmd = g_pending_menu_test_cmd;
+    g_pending_menu_test_cmd = 0;
+    if (!test_cmd) test_cmd = consume_test_menu_cmd();
 
     PadImVec2 btn_reset = {176.0f * sc, 0.0f};
     if (p_igButton("恢复崛起默认 / Reset", btn_reset) || test_cmd == 1) {
@@ -631,6 +1023,9 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
             snprintf(g_ui_msg, sizeof g_ui_msg, "INI 存在冲突或错误，已保留安全配置");
             g_ui_msg_err = 1;
         }
+    }
+    if (pushed_outer && p_igPopStyleVar) {
+        p_igPopStyleVar(1);
     }
 }
 
@@ -753,9 +1148,9 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
         float sc = current_ui_scale_ex(NULL, NULL, NULL, NULL);
         bool open = true;
         if (p_igCollapsingHeader) {
-            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.4)", IMGUI_TREENODE_DEFAULT_OPEN);
+            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.5)", IMGUI_TREENODE_DEFAULT_OPEN);
         } else {
-            p_igText("Rise Aim v1.1.4 - 重弩手柄键位设置");
+            p_igText("Rise Aim v1.1.5 - 重弩手柄键位设置");
         }
         if (open) {
             PadImVec2 bsz = {200.0f * sc, 0.0f};
@@ -772,6 +1167,7 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
     }
 
     if (kind == FORGE_IMGUI_FREE_RENDER && p_igFindWindowByName) {
+        pump_bg_test_cmd();
         unsigned char *fw = (unsigned char *)p_igFindWindowByName("forge");
         int forge_active = (fw && *(const uint8_t *)(fw + IMGUI_WINDOW_ACTIVE_OFFSET) != 0) ? 1 : 0;
         if (forge_active && !g_prev_forge_active) {
@@ -799,14 +1195,14 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
 static int hooked_forge_plugin_titles(const char **out, int max) {
     int n = g_fpt_tramp ? g_fpt_tramp(out, max) : 0;
     if (InterlockedCompareExchange(&g_menu_enabled, 0, 0) && out && n >= 0 && n < max) {
-        out[n++] = "riseaim - 崛起重弩手感 v1.1.4  (手柄设置 → 左侧 Plugin UI)";
+        out[n++] = "riseaim - 崛起重弩手感 v1.1.5  (手柄设置 → 左侧 Plugin UI)";
     }
     return n;
 }
 
 #if defined(_WIN64)
 static int resolve_cimgui_symbols(HMODULE exe) {
-    static const char *const k_names[32] = {
+    static const char *const k_names[38] = {
         "igBegin", "igEnd", "igSetNextWindowPos", "igSetNextWindowSize", "igSetNextWindowFocus",
         "igText", "igTextColored", "igSeparator", "igSameLine", "igSpacing",
         "igButton", "igSmallButton", "igPushID_Int", "igPopID",
@@ -814,11 +1210,13 @@ static int resolve_cimgui_symbols(HMODULE exe) {
         "igTableSetColumnIndex", "igAlignTextToFramePadding", "igIsKeyPressed_Bool",
         "igFindWindowByName", "igGetCurrentWindow", "igBringWindowToFocusFront",
         "igBringWindowToDisplayFront", "igCollapsingHeader_TreeNodeFlags", "igGetMainViewport",
-        "igPushStyleVar_Vec2", "igPopStyleVar", "igSliderFloat", "igSetNextItemWidth"
+        "igPushStyleVar_Vec2", "igPopStyleVar", "igSliderFloat", "igSetNextItemWidth",
+        "igBeginCombo", "igEndCombo", "igSelectable_Bool",
+        "igGetFont", "ImFont_IsGlyphInFont", "ImFont_AddRemapChar"
     };
-    void *ptrs[32];
+    void *ptrs[38];
     const char *src = NULL;
-    sym_resolve_cimgui_table(exe, k_names, 32, ptrs, &src, riseaim_log);
+    sym_resolve_cimgui_table(exe, k_names, 38, ptrs, &src, riseaim_log);
 
     p_igBegin                    = (fn_igBegin)ptrs[0];
     p_igEnd                      = (fn_igEnd)ptrs[1];
@@ -852,6 +1250,13 @@ static int resolve_cimgui_symbols(HMODULE exe) {
     p_igPopStyleVar              = (fn_igPopStyleVar)ptrs[29];
     p_igSliderFloat              = (fn_igSliderFloat)ptrs[30];
     p_igSetNextItemWidth         = (fn_igSetNextItemWidth)ptrs[31];
+    p_igBeginCombo               = (fn_igBeginCombo)ptrs[32];
+    p_igEndCombo                 = (fn_igEndCombo)ptrs[33];
+    p_igSelectable_Bool          = (fn_igSelectable_Bool)ptrs[34];
+    p_igGetFont                  = (fn_igGetFont)ptrs[35];
+    p_ImFont_IsGlyphInFont       = (fn_ImFont_IsGlyphInFont)ptrs[36];
+    p_ImFont_AddRemapChar        = (fn_ImFont_AddRemapChar)ptrs[37];
+    g_remapped_font              = NULL;
 
     return p_igBegin && p_igEnd && p_igSetNextWindowPos && p_igSetNextWindowSize &&
            p_igSetNextWindowFocus && p_igText && p_igTextColored && p_igSeparator &&
@@ -920,6 +1325,7 @@ void pad_menu_start(int enabled) {
 void pad_menu_stop(void) {
     InterlockedExchange(&g_menu_enabled, 0);
     cancel_capture();
+    test_vpad_detach();
 #if defined(_WIN64)
     sym_remove_x64_detour(&g_fir_detour, riseaim_log);
     sym_remove_x64_detour(&g_fpt_detour, riseaim_log);

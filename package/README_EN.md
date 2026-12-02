@@ -1,6 +1,6 @@
-# Rise HBG Feel Mod (v1.1.4)
+# Rise HBG Feel Mod (v1.1.5)
 
-Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3 ~ 0.21.1** a feel close to *Monster Hunter Rise*, with full gamepad takeover across in-game Control Types 1/2/3, native Hunter Art delivery (`art_delivery=native`, works out-of-the-box with stock `HunterArtKeys=0`), and a built-in in-game gamepad keybind & 3-tier sensitivity settings page.
+Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3 ~ 0.21.1** a feel close to *Monster Hunter Rise*, with **Xbox / Switch Pro / PS4 automatic controller detection & manual layout switching**, full gamepad takeover across in-game Control Types 1/2/3, native Hunter Art delivery (`art_delivery=native`, works out-of-the-box with stock `HunterArtKeys=0`), and a built-in in-game gamepad keybind & 3-tier sensitivity settings page.
 
 ---
 
@@ -20,33 +20,36 @@ Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0
 
 > KBM bindings automatically follow `[Actions.Kbm.Weapon.HBG]` in `mhgurecomp.ini`.
 
-### 2. Gamepad Defaults (Rise HBG layout · Xbox / Switch Pro)
-| Action | Default | INI Key (`rise_aim.ini` `[Gamepad]`) |
-|---|---|---|
-| Aim | `LT` | `pad_aim=LT` |
-| Shoot (draw when sheathed / auto-reload on empty) | `RT` | `pad_shoot=RT` |
-| Sheathe | `X` | `pad_sheathe=X` |
-| Reload | `Y` | `pad_reload=Y` |
-| Dodge | `A` | `pad_dodge=A` |
-| Interact / Confirm (sheathed, native) | `B` | `pad_interact=B` |
-| Crouch Fire enter/exit (drawn HBG) | `B` (passes physical `B` through during Siege Ammo Selection popup to confirm ammo; supports custom chords like `Y+B`) | `pad_crouch=B` |
-| Sneak / Crouch (sheathed) | `L3` | `pad_sneak=L3` |
-| Target Lock | `R3` | `pad_lock=R3` |
-| Function Key (modifier) | `LB` | `pad_func=LB` |
-| Run | `RB` (hold `RB` + `X/Y/B` for Hunter Arts) | `pad_run=RB` |
-| Slow Walk | Native analog left-stick tilt | *(removed `pad_walk`)* |
-| Ammo Up / Down | `FUNC + Y` / `FUNC + A` (`LB+Y` / `LB+A`) | `pad_ammo_up=FUNC+Y` / `pad_ammo_down=FUNC+A` |
-| Item Bar Left / Right | `FUNC + X` / `FUNC + B` (`LB+X` / `LB+B`) | `pad_item_left=FUNC+X` / `pad_item_right=FUNC+B` |
-| Hunter Art 1 / 2 / 3 | `RB + X` / `RB + Y` / `RB + B` (native `art_delivery=native`, works with stock `HunterArtKeys=0`) | `pad_art1=RB+X` / `pad_art2=RB+Y` / `pad_art3=RB+B` |
-| D-Pad | Native game behavior (Type 1: Hunter Arts / Type 3 or R-Stick Type 2: Camera) | *(unbound, native kept)* |
-| Chat (optional override) | Native (outside quest/HBG `ZR`, KBM `/`) | `pad_chat=None` |
-| **3-Tier Right-Stick Sensitivity** | In-menu sliders & `<` `>` (`0.50~2.00`, step `0.05`; gamepad only, KBM mouse untouched) | `pad_cam_sens=1.00` / `pad_aim_sens=1.00` / `pad_crouch_sens=1.00` |
+### 2. Gamepad Defaults (Rise HBG layout · Xbox / Switch Pro / PS4)
+| Action | Xbox | Switch Pro | PS4 | INI Key (`rise_aim.ini` `[Gamepad]`) |
+|---|---|---|---|---|
+| Aim | `LT` | `ZL` | `L2` | `pad_aim=LT` |
+| Shoot (draw / empty-mag reload) | `RT` | `ZR` | `R2` | `pad_shoot=RT` |
+| Sheathe | `X` | `Y` | `□` | `pad_sheathe=X` |
+| Reload | `Y` | `X` | `△` | `pad_reload=Y` |
+| Dodge | `A` | `B` | `✕` | `pad_dodge=A` |
+| Interact / Confirm (sheathed, native) | `B` | `A` | `○` | `pad_interact=B` |
+| Crouch Fire enter/exit (drawn HBG; auto-passthrough during Siege Ammo Select) | `B` | `A` | `○` | `pad_crouch=B` |
+| Sneak / Crouch (sheathed) | `L3` | `L3` | `L3` | `pad_sneak=L3` |
+| Target Lock | `R3` | `R3` | `R3` | `pad_lock=R3` |
+| Function Key (modifier) | `LB` | `L` | `L1` | `pad_func=LB` |
+| Run | `RB` | `R` | `R1` | `pad_run=RB` |
+| Slow Walk | Left-stick tilt | Left-stick tilt | Left-stick tilt | *(removed `pad_walk`)* |
+| Ammo Up / Down | `LB+Y` / `LB+A` | `L+X` / `L+B` | `L1+△` / `L1+✕` | `pad_ammo_up=FUNC+Y` / `pad_ammo_down=FUNC+A` |
+| Item Bar Left / Right | `LB+X` / `LB+B` | `L+Y` / `L+A` | `L1+□` / `L1+○` | `pad_item_left=FUNC+X` / `pad_item_right=FUNC+B` |
+| Hunter Art 1 / 2 / 3 (`art_delivery=native`) | `RB+X` / `RB+Y` / `RB+B` | `R+Y` / `R+X` / `R+A` | `R1+□` / `R1+△` / `R1+○` | `pad_art1=RB+X` / `pad_art2=RB+Y` / `pad_art3=RB+B` |
+| Menu (native) | `View/Menu` | `−/+` | `Share/Options` | *(native kept)* |
+| D-Pad / Chat | Native | Native | Native | `pad_chat=None` |
+| **Controller Layout Mode** | Auto-detect (SDL3 + VID) or manual override | `pad_layout=auto` / `xbox` / `switch` / `ps4` | Bindings stay positional & untouched | `pad_layout=auto` |
+| **3-Tier Right-Stick Sensitivity** | In-menu sliders & `<` `>` (`0.50~2.00`, step `0.05`) | Gamepad only | KBM mouse untouched | `pad_cam_sens=1.00` / `pad_aim_sens=1.00` / `pad_crouch_sens=1.00` |
+
+> **Controller Auto-Detection & Manual Override (`v1.1.5`)**: Bindings are stored by SDL3 physical position — switching controllers or layouts **never alters or resets your bindings**. SDL3 detects Xbox (`045E`), Switch Pro / Joy-Con (`057E`), and PS3/PS4/PS5 (`054C`) automatically including hot-swap. If you use **BetterJoy** or **DS4Windows** (which emulate a virtual Xbox controller), simply pick **Switch Pro** or **PS4** in the in-game menu (`手柄类型 [自动▾]`) or set `pad_layout=switch` / `pad_layout=ps4` in `rise_aim.ini`.
 
 ---
 
 ## Control Type 1/2/3 Takeover, Native Hunter Arts & CraftWheel Coexistence
 
-1. **Consistent Rise feel across Control Types 1 / 2 / 3**: Inside a quest while holding HBG (`ctx=FIELD`, `weapon=4`), the mod takes over all 14 Rise HBG controls above and swallows native double-triggers regardless of MHGU Options Page 3 **Control Type (Type 1 / Type 2 / Type 3)**. The mod **never modifies** your in-game options.
+1. **Consistent Rise feel across Control Types 1 / 2 / 3 (`RB` runs only, never aims)**: Inside a quest while holding HBG (`ctx=FIELD`, `weapon=4`), the mod takes over all 14 Rise HBG controls above and swallows native double-triggers regardless of MHGU Options Page 3 **Control Type (Type 1 / Type 2 / Type 3)** or reset port settings (`SplitDashWeaponR=0`). Native `R` aim is stripped (`native_R=stripped`) whenever `pad_aim` is not bound to `RB` (or `RT` under `dash_zr=1`), while rebinding `pad_aim=RB` still aims normally. The mod **never modifies** your in-game options.
 2. **Native Hunter Art delivery (`art_delivery=native`)**: Hunter Arts 1/2/3 work out-of-the-box with stock `HunterArtKeys=0` across all Control Types and bindings (`RB+X/Y/B` or `LB+X/Y/B`) via collision-free `FN_ART_HOOK` + `FN_ART_READY`. Cooldown and busy states (e.g. rolling) never misfire or consume gauge; unequipped new characters show a clear menu/log hint (*note*: MHGU Hunter Art slots depend on Hunter Style: Striker/Alchemy = 3, Guild = 2, Aerial/Adept/Valor = 1).
 3. **Siege Ammo Selection confirm fixed**: During Siege Ammo Selection (`STATE_SIEGE_AMMO_SELECT`), physical `B` passes straight through to confirm ammo even when `pad_crouch=B` or `pad_crouch=Y+B`.
 4. **GU-CraftWheel coexistence**: Default `RB+X/Y/B` Hunter Arts never collide with `LB`-held CraftWheel; quick `LB+X/Y/A/B` taps switch items/ammo without popping the wheel, and binding Hunter Arts onto `LB+*`/`FUNC+*` shows a yellow recommendation in the menu.
@@ -56,15 +59,15 @@ Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0
 
 ## Customizing Gamepad Bindings, 3-Tier Sensitivity, Recovery & Diagnostics
 
-Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Gamepad]`, `ini_version=4`), completely separate from KBM settings (`mhgurecomp.ini` is **never** modified):
+Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Gamepad]`, `ini_version=5`), completely separate from KBM settings (`mhgurecomp.ini` is **never** modified):
 
-1. **In-game menu (3 steps)**: Press `Insert` in-game — the floating **"Rise Aim - 手柄设置 (Rise HBG)"** window pops immediately to the front (non-overlapping and remembers its last window position). You can also open it inside Forge via: **Press `Insert` → click `Plugin UI` on the left → expand `Rise Aim - 崛起重弩手柄设置`**.
+1. **In-game menu (3 steps)**: Press `Insert` in-game — the floating **"Rise Aim - 手柄设置 (Rise HBG)"** window pops immediately to the front (non-overlapping and remembers its last window position). You can also open it inside Forge via: **Press `Insert` → click `Plugin UI` on the left → expand `Rise Aim - 崛起重弩手柄设置`**. Use the top **Controller Type (`手柄类型`)** selector to stay on **Auto** or lock **Xbox / Switch Pro / PS4** manually, or click **重新识别** to re-scan SDL3 controllers.
 2. **3-Tier Gamepad Right-Stick Sensitivity**: Adjust **Camera (`pad_cam_sens`)**, **Aim (`pad_aim_sens`)**, and **Crouch Fire (`pad_crouch_sens`)** (`0.50~2.00`, step `0.05`) directly with `<` / slider / `>` in the menu. Priority is **CROUCH > AIM > CAM**, changes take effect immediately, **KBM mouse sensitivity is never affected**, and the footer displays the live active tier & multiplier.
 3. **One-click Recovery & Diagnostics**:
-   - **恢复崛起默认 / Reset**: Rewrites `rise_aim.ini` to clean `v1.1.4` Rise defaults (including `1.00` sensitivities) immediately.
+   - **恢复崛起默认 / Reset**: Rewrites `rise_aim.ini` to clean `v1.1.5` Rise defaults (including `pad_layout=auto` and `1.00` sensitivities) immediately.
    - **清除本地配置 / Clear INI**: Deletes `rise_aim.ini` and resets in-memory bindings; the next launch auto-generates a fresh default `rise_aim.ini`.
-   - **导出诊断 / Export Diag**: Writes `engine_modules/riseaim/riseaim_diag.txt` with mod version, host port version, 24 resolved guest addresses, mousecam binding, live Page 3 game options, sensitivity, Hunter Art delivery/equipped status, gate/overlay suppression stats, and active/raw INI.
-   - **Safe Upgrade (`ini_version=4`)**: Upgrading from `v1.1.3` (`ini_version=3`) **preserves all custom keybinds** and adds the default sensitivity keys automatically; older `v1.1.0`/`v1.1.1` configs auto-migrate to `v1.1.4` defaults.
+   - **导出诊断 / Export Diag**: Writes `engine_modules/riseaim/riseaim_diag.txt` with mod version, host port version, controller detection/layout info, 24 resolved guest addresses, mousecam binding, live Page 3 game options, sensitivity, Hunter Art delivery/equipped status, gate/overlay suppression stats, and active/raw INI.
+   - **Safe Upgrade (`ini_version=5`)**: Upgrading from `v1.1.3`/`v1.1.4` (`ini_version=3` or `4`) **preserves all custom keybinds & sensitivities** and adds `pad_layout=auto` automatically; older `v1.1.0`/`v1.1.1` configs auto-migrate to `v1.1.5` defaults.
 3. **INI hot-reload**: Edit `[Gamepad]` in `<game>\engine_modules\riseaim\rise_aim.ini` (1–2 bindings separated by `|`). Changes hot-reload within ~0.2s. Valid key tokens: `A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `L3`, `R3`, `DPAD_UP`, `DPAD_DOWN`, `DPAD_LEFT`, `DPAD_RIGHT`, `FUNC` (modifier prefix e.g. `FUNC+Y`), `None` (aliases like `ZL/ZR/L1/R1/L2/R2/LStick/RStick` are also accepted).
 4. **Conflict & error safety**: Conflicts are checked by physical key/chord: a chord (`LB+X`, `RB+X`) coexists legally with a bare key (`X`, `RB`), while two actions claiming the same bare key or same physical chord log `CONFLICT` and reject the change; invalid key names log `ERROR` and fall back safely without crashing.
 
@@ -96,7 +99,7 @@ Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Game
 2. Copy the `engine_modules` folder from this archive into the **game root** and merge/overwrite (or run `安装.bat`).
 3. Ensure `<game>\engine_modules\enabled.txt` contains a line reading `riseaim`.
 4. Launch the game. Confirm in `<game>\log.txt`:
-   - `[riseaim] v1.1.4 ...`
+   - `[riseaim] v1.1.5 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---
