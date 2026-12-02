@@ -9,6 +9,7 @@
 #include <string.h>
 #include "engine_module_api.h"
 #include "keymap.h"
+#include "pad_config.h"
 #include "sym_resolve.h"
 
 #define STICK_HEADING    (g_riseaim_syms.stick_heading)
@@ -358,8 +359,8 @@ static bool is_any_crouch_act(uint16_t st, uint16_t no) {
 // v1.1.2 camera helpers
 // ---------------------------------------------------------------------------
 #define RSTICK_DEADZONE 0.18f
-#define RSTICK_YAW_DEG_PER_S 150.0f
-#define RSTICK_PITCH_DEG_PER_S 90.0f
+#define RSTICK_YAW_DEG_PER_S 38.0f
+#define RSTICK_PITCH_DEG_PER_S 26.0f
 #define UNITS_PER_DEG (65536.0f / 360.0f)
 
 // HBG shot recoil actions during which the guest never calls AIM_TURN or
@@ -399,8 +400,81 @@ static struct {
 static uint32_t last_aim_mode;
 static uint64_t last_post_shot_present;
 static uint64_t last_rstick_log_ms;
+static uint64_t last_sens_log_ms;
+static int last_sens_log_mode = -1;
+static float last_sens_log_val = -1.0f;
+static uint64_t last_pad_aim_turn_present;
+static float rest_cam_yaw, rest_cam_yawn, rest_cam_pit, rest_cam_pitn;
+static float rest_aim_yaw;
 static bool crouch_rstick_active;
 static float dt_override;  // unit tests only
+static float test_sens_override[3] = {0.0f, 0.0f, 0.0f}; // >0 overrides in unit tests
+
+static const char *sens_mode_name(int mode) {
+    if (mode == 2) return "CROUCH";
+    if (mode == 1) return "AIM";
+    return "CAM";
+}
+
+static float select_pad_sens(uint32_t p, int *out_mode) {
+    int mode = 0;
+    if (valid_player(p) && is_any_crouch_act(U16(p + 0x2506), U16(p + 0x250a))) {
+        mode = 2;
+    } else if (valid_player(p) && holding_aim(p)) {
+        mode = 1;
+    }
+    if (out_mode) *out_mode = mode;
+
+    float val = 1.0f;
+    if (test_sens_override[mode] > 0.0f) {
+        val = test_sens_override[mode];
+    } else {
+#ifndef AIM_STRAFE_TEST
+        PadConfig cfg;
+        pad_config_get(&cfg);
+        val = (mode == 2) ? cfg.crouch_sens : (mode == 1) ? cfg.aim_sens : cfg.cam_sens;
+        if (!(val >= 0.50f && val <= 2.00f)) val = 1.0f;
+        pad_diag_update_sens_live(mode, val);
+#endif
+    }
+    return val;
+}
+
+static bool mouse_pending_now(void) {
+    if (!g_riseaim_mousecam.bound) return false;
+    float dx = g_riseaim_mousecam.raw_x ? *g_riseaim_mousecam.raw_x : 0.0f;
+    float dy = g_riseaim_mousecam.raw_y ? *g_riseaim_mousecam.raw_y : 0.0f;
+    float tx = g_riseaim_mousecam.trail_x ? *g_riseaim_mousecam.trail_x : 0.0f;
+    return (dx != 0.0f || dy != 0.0f || tx != 0.0f);
+}
+
+static bool read_rstick_raw(int32_t *rx, int32_t *ry) {
+    int32_t s[4] = {0, 0, 0, 0};
+    uint64_t b = 0;
+    if (rx) *rx = 0;
+    if (ry) *ry = 0;
+    if (!input_get) return false;
+    input_get(&b, s);
+    if (rx) *rx = s[2];
+    if (ry) *ry = s[3];
+    return (s[2] != 0 || s[3] != 0);
+}
+
+static void log_sens_sample(int mode, float sens, int32_t rx, int32_t ry,
+                            int32_t raw_dyaw, int32_t dyaw, uint16_t yaw_after) {
+    if (!host || !host->log || !present) return;
+    uint64_t now = GetTickCount64();
+    bool changed = (mode != last_sens_log_mode) || (fabsf(sens - last_sens_log_val) >= 0.004f);
+    if (changed || !last_sens_log_ms || now - last_sens_log_ms >= 200ull) {
+        last_sens_log_ms = now;
+        last_sens_log_mode = mode;
+        last_sens_log_val = sens;
+        host->log("[riseaim/sens] mode=%s value=%.2f rstick=(%d,%d) raw_dyaw=%d dyaw=%d yaw=%u frame=%llu\n",
+                  sens_mode_name(mode), (double)sens, (int)rx, (int)ry,
+                  (int)raw_dyaw, (int)dyaw, (unsigned)yaw_after,
+                  (unsigned long long)*present);
+    }
+}
 
 static uint8_t read_guest_cam_invert(void) {
     uint32_t gc_ptr = g_riseaim_syms.game_ctx;
@@ -437,13 +511,18 @@ static bool read_rstick(int32_t *rx, int32_t *ry, float *nx, float *ny) {
 
 // Right-stick turn in 16-bit angle units for one frame. Same sign convention as
 // the host's take_turn (mouse right / stick right = negative yaw delta).
-static void rstick_turn(float nx, float ny, uint8_t inv, float dt, int32_t *dyaw, int32_t *dpitch) {
-    float yaw = -nx * RSTICK_YAW_DEG_PER_S * UNITS_PER_DEG * dt;  // guest: turning right lowers yaw
-    float pit = ny * RSTICK_PITCH_DEG_PER_S * UNITS_PER_DEG * dt;
+static void rstick_turn_scaled(float nx, float ny, uint8_t inv, float dt, float sens,
+                               int32_t *dyaw, int32_t *dpitch) {
+    float yaw = -nx * RSTICK_YAW_DEG_PER_S * sens * UNITS_PER_DEG * dt;  // guest: turning right lowers yaw
+    float pit = ny * RSTICK_PITCH_DEG_PER_S * sens * UNITS_PER_DEG * dt;
     if (inv & 2u) yaw = -yaw;
     if (inv & 1u) pit = -pit;
     *dyaw = (int32_t)lroundf(yaw);
     *dpitch = (int32_t)lroundf(pit);
+}
+
+static void rstick_turn(float nx, float ny, uint8_t inv, float dt, int32_t *dyaw, int32_t *dpitch) {
+    rstick_turn_scaled(nx, ny, inv, dt, 1.0f, dyaw, dpitch);
 }
 
 static void apply_pitch(Cpu *c, uint32_t cam, uint32_t p, int32_t dpitch) {
@@ -563,7 +642,12 @@ static void apply_post_shot_camera(Cpu *c, uint32_t p, uint32_t cam) {
     int32_t sdyaw = 0, sdpitch = 0, rx = 0, ry = 0;
     float nx = 0, ny = 0;
     float dt = guest_dt_seconds(p);
-    if (read_rstick(&rx, &ry, &nx, &ny)) rstick_turn(nx, ny, inv, dt, &sdyaw, &sdpitch);
+    int smode = 0;
+    float ssens = select_pad_sens(p, &smode);
+    if (read_rstick(&rx, &ry, &nx, &ny)) {
+        rstick_turn_scaled(nx, ny, inv, dt, ssens, &sdyaw, &sdpitch);
+        log_sens_sample(smode, ssens, rx, ry, sdyaw, sdyaw, U16(p + AIM_YAW));
+    }
     int32_t dyaw = mdyaw + sdyaw, dpitch = mdpitch + sdpitch;
     if (!dyaw && !dpitch && (shot.pending_spawn || (!shot.pre_dyaw && shot.pre_pitch_deg == 0.0f && !shot.pre_dpitch))) return;
 
@@ -792,46 +876,88 @@ static void camera_stick(Cpu *c) {
     if (!holding_aim(p) || (U32(p + 0x4bc) & 0x2020)) {
         float rx0 = riseaim_session_enabled ? RAW_X : 0.0f;
         bool crouch_free = valid_player(p) && is_crouch_fire(p) && !(U32(p + 0x4bc) & 0x2020);
-        uint16_t yaw0 = crouch_free ? U16(cam + 0x9e4) : 0, pit0 = crouch_free ? U16(cam + 0x9e8) : 0;
+        int32_t raw_rx = 0, raw_ry = 0;
+        bool mouse_had = mouse_pending_now();
+        bool rstick_raw = read_rstick_raw(&raw_rx, &raw_ry);
+        bool rstick_only = rstick_raw && !mouse_had;
+        uint16_t yaw_to0 = U16(cam + 0x9ec), yaw_now0 = U16(cam + 0x9e4);
+        uint16_t pit_to0 = U16(cam + 0x9e8), pit_now0 = U16(cam + 0x9e0);
+        int smode = 0;
+        float sens = select_pad_sens(p, &smode);
         next_hook(c, CAMERA_STICK);
         if (crouch_free) {
-            // v1.1.2: the native free camera only reads the right stick past ~49%
-            // (digital thresholds). Add the proportional part when it did not move.
+            // v1.1.2 / v1.1.4: apply proportional right-stick scaled by pad_crouch_sens
+            // across the full stick range (replacing native >49% digital jump when mouse idle).
             int32_t rx = 0, ry = 0, dyaw = 0, dpitch = 0;
             float nx = 0.0f, ny = 0.0f;
-            if (read_rstick(&rx, &ry, &nx, &ny)) {
-                bool native = U16(cam + 0x9e4) != yaw0 || U16(cam + 0x9e8) != pit0;
-                if (!native) {
-                    rstick_turn(nx, ny, read_guest_cam_invert(), guest_dt_seconds(p), &dyaw, &dpitch);
-                    if (dyaw) {
-                        U32(cam + 0x9ec) = (uint16_t)(U16(cam + 0x9ec) + dyaw);
-                        U32(cam + 0x9e4) = (uint16_t)(U16(cam + 0x9e4) + dyaw);
-                    }
-                    if (dpitch) {
-                        int32_t cur = (int16_t)U16(cam + 0x9e8);
-                        int32_t nv = cur + dpitch;
-                        if (nv < -0x3f00) nv = -0x3f00;
-                        if (nv > 0x3f00) nv = 0x3f00;
-                        int32_t e0 = (int16_t)U16(cam + 0x9e0) - cur + nv;
-                        if (e0 < -0x3f00) e0 = -0x3f00;
-                        if (e0 > 0x3f00) e0 = 0x3f00;
-                        U32(cam + 0x9e8) = (uint16_t)nv;
-                        U32(cam + 0x9e0) = (uint16_t)e0;
-                    }
-                }
+            if (rstick_only && read_rstick(&rx, &ry, &nx, &ny)) {
+                int32_t base_dy = 0, base_dp = 0;
+                rstick_turn_scaled(nx, ny, read_guest_cam_invert(), guest_dt_seconds(p), 1.0f, &base_dy, &base_dp);
+                rstick_turn_scaled(nx, ny, read_guest_cam_invert(), guest_dt_seconds(p), sens, &dyaw, &dpitch);
+                U32(cam + 0x9ec) = (uint16_t)(yaw_to0 + dyaw);
+                U32(cam + 0x9e4) = (uint16_t)(yaw_now0 + dyaw);
+                int32_t cur = (int16_t)pit_to0;
+                int32_t nv = cur + dpitch;
+                if (nv < -0x3f00) nv = -0x3f00;
+                if (nv > 0x3f00) nv = 0x3f00;
+                int32_t e0 = (int16_t)pit_now0 - cur + nv;
+                if (e0 < -0x3f00) e0 = -0x3f00;
+                if (e0 > 0x3f00) e0 = 0x3f00;
+                U32(cam + 0x9e8) = (uint16_t)nv;
+                U32(cam + 0x9e0) = (uint16_t)e0;
+                log_sens_sample(smode, sens, rx, ry, base_dy, dyaw, U16(cam + 0x9ec));
                 uint64_t now = GetTickCount64();
                 if (host && host->log && (!crouch_rstick_active || now - last_rstick_log_ms >= 250)) {
-                    host->log("[riseaim/crouchcam] rstick=(%d,%d) applied=1 src=%s dyaw=%d dpitch=%d frame=%llu\n",
-                              (int)rx, (int)ry, native ? "native" : "proportional", (int)dyaw, (int)dpitch,
+                    host->log("[riseaim/crouchcam] rstick=(%d,%d) applied=1 src=proportional sens=%.2f dyaw=%d dpitch=%d frame=%llu\n",
+                              (int)rx, (int)ry, (double)sens, (int)dyaw, (int)dpitch,
                               (unsigned long long)*present);
                     last_rstick_log_ms = now;
                 }
                 crouch_rstick_active = true;
-            } else if (crouch_rstick_active) {
+            } else if (!rstick_raw && crouch_rstick_active) {
                 crouch_rstick_active = false;
                 if (host && host->log)
                     host->log("[riseaim/crouchcam] rstick=(0,0) applied=0 frame=%llu\n", (unsigned long long)*present);
             }
+        } else if (rstick_only && valid_player(p) && weapon() == 4) {
+            const char *ctx = view_context ? view_context() : NULL;
+            if (ctx && strcmp(ctx, "FIELD") == 0) {
+                int16_t raw_dyaw = (int16_t)(U16(cam + 0x9ec) - yaw_to0);
+                int16_t raw_dyaw_now = (int16_t)(U16(cam + 0x9e4) - yaw_now0);
+                int16_t raw_dpit = (int16_t)(U16(cam + 0x9e8) - pit_to0);
+                int16_t raw_dpit_now = (int16_t)(U16(cam + 0x9e0) - pit_now0);
+                int32_t sdyaw = raw_dyaw;
+                if (raw_dyaw || raw_dpit || raw_dyaw_now || raw_dpit_now) {
+                    if (fabsf(sens - 1.0f) >= 0.004f) {
+                        float fy = (float)raw_dyaw * sens + rest_cam_yaw;
+                        sdyaw = (int32_t)lroundf(fy);
+                        rest_cam_yaw = fy - (float)sdyaw;
+                        float fyn = (float)raw_dyaw_now * sens + rest_cam_yawn;
+                        int32_t sdyn = (int32_t)lroundf(fyn);
+                        rest_cam_yawn = fyn - (float)sdyn;
+                        U32(cam + 0x9ec) = (uint16_t)(yaw_to0 + sdyaw);
+                        U32(cam + 0x9e4) = (uint16_t)(yaw_now0 + sdyn);
+
+                        float fp = (float)raw_dpit * sens + rest_cam_pit;
+                        int32_t sdp = (int32_t)lroundf(fp);
+                        rest_cam_pit = fp - (float)sdp;
+                        float fpn = (float)raw_dpit_now * sens + rest_cam_pitn;
+                        int32_t sdpn = (int32_t)lroundf(fpn);
+                        rest_cam_pitn = fpn - (float)sdpn;
+                        int32_t npt = (int16_t)pit_to0 + sdp;
+                        if (npt < -0x3f00) npt = -0x3f00;
+                        if (npt > 0x3f00) npt = 0x3f00;
+                        int32_t npn = (int16_t)pit_now0 + sdpn;
+                        if (npn < -0x3f00) npn = -0x3f00;
+                        if (npn > 0x3f00) npn = 0x3f00;
+                        U32(cam + 0x9e8) = (uint16_t)npt;
+                        U32(cam + 0x9e0) = (uint16_t)npn;
+                    }
+                    log_sens_sample(smode, sens, raw_rx, raw_ry, raw_dyaw, sdyaw, U16(cam + 0x9ec));
+                }
+            }
+        } else if (!rstick_raw) {
+            rest_cam_yaw = rest_cam_yawn = rest_cam_pit = rest_cam_pitn = 0.0f;
         }
         if (riseaim_session_enabled) riseaim_session_add_mouse_dx(*present, rx0 - RAW_X);
         if (valid_player(p)) {
@@ -842,16 +968,40 @@ static void camera_stick(Cpu *c) {
         return;
     }
     if (riseaim_session_enabled) riseaim_session_add_mouse_dx(*present, RAW_X);
+    int32_t aim_rx = 0, aim_ry = 0;
+    bool aim_mouse_had = mouse_pending_now();
+    bool aim_rstick_only = read_rstick_raw(&aim_rx, &aim_ry) && !aim_mouse_had;
     uint16_t cam_before = U16(cam + 0x9e4);
     uint16_t aim_before = U16(p + AIM_YAW);
     uint16_t eye_before = U16(cam + 0x9dc);
+    uint16_t pit_to_before = U16(cam + 0x9e8);
+    uint16_t pit_now_before = U16(cam + 0x9e0);
+    int aim_smode = 1;
+    float aim_sens = select_pad_sens(p, &aim_smode);
     next_hook(c, CAMERA_STICK);
     int16_t dcam = (int16_t)(U16(cam + 0x9e4) - cam_before);
     int16_t daim = (int16_t)(U16(p + AIM_YAW) - aim_before);
     int16_t deye = (int16_t)(U16(cam + 0x9dc) - eye_before);
     bool raising = U16(p + 0x2506) == 1 && U16(p + 0x250a) == 0x2d;
-    if (aimed_walk(p) || (raising && snap_cap > 0)) {
-        uint16_t want_aim = (uint16_t)(aim_before + dcam);
+    if (aimed_walk(p) && aim_rstick_only && last_pad_aim_turn_present == *present) {
+        /* v1.1.4 fix: during aimed walk (2:16), AIM_TURN already applied the scaled right-stick
+           turn this frame. Do NOT add CAMERA_STICK's right-stick dcam a second time! */
+        uint16_t want_back = (uint16_t)(aim_before ^ 0x8000u);
+        if (U16(p + AIM_YAW) != aim_before) U32(p + AIM_YAW) = aim_before;
+        if (U16(cam + 0x9e4) != want_back) U32(cam + 0x9e4) = want_back;
+        if (U16(cam + 0x9ec) != want_back) U32(cam + 0x9ec) = want_back;
+        if (U16(cam + 0x9dc) != want_back) U32(cam + 0x9dc) = want_back;
+        U32(cam + 0x9e8) = pit_to_before;
+        U32(cam + 0x9e0) = pit_now_before;
+    } else if (aimed_walk(p) || (raising && snap_cap > 0)) {
+        int32_t use_dcam = dcam;
+        if (aim_rstick_only && dcam && fabsf(aim_sens - 1.0f) >= 0.004f) {
+            float fy = (float)dcam * aim_sens + rest_aim_yaw;
+            use_dcam = (int32_t)lroundf(fy);
+            rest_aim_yaw = fy - (float)use_dcam;
+            log_sens_sample(aim_smode, aim_sens, aim_rx, aim_ry, dcam, use_dcam, (uint16_t)(aim_before + use_dcam));
+        }
+        uint16_t want_aim = (uint16_t)(aim_before + use_dcam);
         uint16_t want_back = (uint16_t)(want_aim ^ 0x8000u);
         if (U16(p + AIM_YAW) != want_aim) U32(p + AIM_YAW) = want_aim;
         if (U16(cam + 0x9e4) != want_back) U32(cam + 0x9e4) = want_back;
@@ -896,10 +1046,37 @@ static void aim_turn(Cpu *c) {
         yaw.mode_frame = *present;
         uint32_t cam = resolve_cam(p);
         uint16_t aim_before = U16(p + AIM_YAW);
+        float pit_before = F32(p + 0x14b8u);
+        int32_t aw_rx = 0, aw_ry = 0;
+        bool aw_mouse_had = mouse_pending_now();
+        bool aw_rstick_only = read_rstick_raw(&aw_rx, &aw_ry) && !aw_mouse_had;
+        int smode = 1;
+        float sens = select_pad_sens(p, &smode);
         float rx0 = (riseaim_session_enabled && image) ? RAW_X : 0.0f;
         next_hook(c, AIM_TURN);
         if (riseaim_session_enabled && image) riseaim_session_add_mouse_dx(*present, rx0 - RAW_X);
-        int16_t daim = (int16_t)(U16(p + AIM_YAW) - aim_before);
+        int16_t raw_daim = (int16_t)(U16(p + AIM_YAW) - aim_before);
+        float raw_dpit = F32(p + 0x14b8u) - pit_before;
+        int32_t daim = raw_daim;
+        if (aw_rstick_only) {
+            last_pad_aim_turn_present = *present;
+            if ((raw_daim || raw_dpit != 0.0f) && fabsf(sens - 1.0f) >= 0.004f) {
+                float fy = (float)raw_daim * sens + rest_aim_yaw;
+                daim = (int32_t)lroundf(fy);
+                rest_aim_yaw = fy - (float)daim;
+                U32(p + AIM_YAW) = (uint16_t)(aim_before + daim);
+                float np = pit_before + raw_dpit * sens;
+                if (np < -100.0f) np = -100.0f;
+                if (np > 100.0f) np = 100.0f;
+                F32(p + 0x14b8u) = np;
+                F32(p + 0x14bcu) = np;
+            }
+            if (raw_daim || raw_dpit != 0.0f) {
+                log_sens_sample(smode, sens, aw_rx, aw_ry, raw_daim, daim, U16(p + AIM_YAW));
+            }
+        } else {
+            rest_aim_yaw = 0.0f;
+        }
         if (daim && cam) {
             U32(cam + 0x9e4) = (uint16_t)(U16(cam + 0x9e4) + daim);
             U32(cam + 0x9ec) = (uint16_t)(U16(cam + 0x9ec) + daim);
@@ -909,19 +1086,23 @@ static void aim_turn(Cpu *c) {
     if (yaw.player == p) yaw.player = 0;
     if (is_crouch_fire(p)) {
         // Crouch fire (Siege Mode): the left stick / WASD must not turn the aim,
-        // but the right stick must (v1.1.2). Neutralize everything the driver
-        // computed from the left stick and substitute the right stick only;
+        // but the right stick must (v1.1.2/v1.1.4), scaled by pad_crouch_sens.
         // mousecam's post-hook turn is untouched.
         uint32_t yaw_before = U16(p + AIM_YAW);
         int32_t rx = 0, ry = 0, dyaw = 0, dpitch = 0;
         float nx = 0.0f, ny = 0.0f, dpitch_deg = 0.0f;
+        int smode = 2;
+        float sens = select_pad_sens(p, &smode);
         bool rs = read_rstick(&rx, &ry, &nx, &ny);
         if (rs) {
-            rstick_turn(nx, ny, read_guest_cam_invert(), guest_dt_seconds(p), &dyaw, &dpitch);
+            int32_t base_dy = 0, base_dp = 0;
+            rstick_turn_scaled(nx, ny, read_guest_cam_invert(), guest_dt_seconds(p), 1.0f, &base_dy, &base_dp);
+            rstick_turn_scaled(nx, ny, read_guest_cam_invert(), guest_dt_seconds(p), sens, &dyaw, &dpitch);
             dpitch_deg = (float)dpitch / UNITS_PER_DEG;
             c->r[2] = (uint16_t)(yaw_before + dyaw);
             c->r[3] = 1u;
             c->v.f[0] = dpitch_deg * 2.0f;
+            log_sens_sample(smode, sens, rx, ry, base_dy, dyaw, (uint16_t)(yaw_before + dyaw));
         } else {
             c->r[2] = yaw_before;
             c->r[3] = 0;
@@ -931,8 +1112,8 @@ static void aim_turn(Cpu *c) {
         if (host && host->log && present &&
             ((rs && (!crouch_rstick_active || now - last_rstick_log_ms >= 250)) ||
              (!rs && crouch_rstick_active))) {
-            host->log("[riseaim/crouchcam] rstick=(%d,%d) applied=%d dyaw=%d dpitch=%.3f yaw=%u frame=%llu\n",
-                      (int)rx, (int)ry, rs ? 1 : 0, (int)dyaw, (double)dpitch_deg,
+            host->log("[riseaim/crouchcam] rstick=(%d,%d) applied=%d sens=%.2f dyaw=%d dpitch=%.3f yaw=%u frame=%llu\n",
+                      (int)rx, (int)ry, rs ? 1 : 0, (double)sens, (int)dyaw, (double)dpitch_deg,
                       (unsigned)yaw_before, (unsigned long long)*present);
             last_rstick_log_ms = now;
         }
@@ -951,11 +1132,43 @@ static void aim_turn(Cpu *c) {
     uint16_t hold_st = valid_player(p) ? U16(p + 0x2506) : 0, hold_no = valid_player(p) ? U16(p + 0x250a) : 0;
     bool hold = valid_player(p) && shot.active && shot.pending_spawn && shot.player == p &&
                 is_shot_recoil_act(hold_st, hold_no);
+    bool stat_aim_pad = false;
+    int32_t st_rx = 0, st_ry = 0;
+    int st_smode = 1;
+    float st_sens = 1.0f;
+    uint16_t st_y0 = 0;
+    float st_p0 = 0.0f;
+    if (valid_player(p) && holding_aim(p) && !is_crouch_fire(p)) {
+        st_sens = select_pad_sens(p, &st_smode);
+        stat_aim_pad = read_rstick_raw(&st_rx, &st_ry) && !mouse_pending_now();
+        st_y0 = U16(p + AIM_YAW);
+        st_p0 = F32(p + 0x14b8u);
+    }
     uint16_t y0 = hold ? U16(p + AIM_YAW) : 0;
     float p0 = hold ? F32(p + 0x14b8u) : 0.0f, p1 = hold ? F32(p + 0x14bcu) : 0.0f;
     uint16_t cam0 = (valid_player(p) && cam_h) ? U16(cam_h + 0x9dc) : 0;
     next_hook(c, AIM_TURN);
     if (riseaim_session_enabled && image) riseaim_session_add_mouse_dx(*present, rx0 - RAW_X);
+    if (stat_aim_pad) {
+        last_pad_aim_turn_present = *present;
+        int16_t raw_dy = (int16_t)(U16(p + AIM_YAW) - st_y0);
+        float raw_dp = F32(p + 0x14b8u) - st_p0;
+        int32_t sdy = raw_dy;
+        if ((raw_dy || raw_dp != 0.0f) && fabsf(st_sens - 1.0f) >= 0.004f) {
+            float fy = (float)raw_dy * st_sens + rest_aim_yaw;
+            sdy = (int32_t)lroundf(fy);
+            rest_aim_yaw = fy - (float)sdy;
+            U32(p + AIM_YAW) = (uint16_t)(st_y0 + sdy);
+            float np = st_p0 + raw_dp * st_sens;
+            if (np < -100.0f) np = -100.0f;
+            if (np > 100.0f) np = 100.0f;
+            F32(p + 0x14b8u) = np;
+            F32(p + 0x14bcu) = np;
+        }
+        if (raw_dy || raw_dp != 0.0f) {
+            log_sens_sample(st_smode, st_sens, st_rx, st_ry, raw_dy, sdy, U16(p + AIM_YAW));
+        }
+    }
     if (hold && valid_player(p)) {
         int16_t dy = (int16_t)(U16(p + AIM_YAW) - y0);
         float dpit = F32(p + 0x14b8u) - p0;

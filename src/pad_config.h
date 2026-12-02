@@ -2,7 +2,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PAD_INI_VERSION 3
+#define PAD_INI_VERSION 4
+
+#define PAD_SENS_MIN         0.50f
+#define PAD_SENS_MAX         2.00f
+#define PAD_SENS_STEP        0.05f
+#define PAD_DEFAULT_CAM_SENS    1.00f
+#define PAD_DEFAULT_AIM_SENS    1.00f
+#define PAD_DEFAULT_CROUCH_SENS 1.00f
+
+typedef enum PadSensKind {
+    PAD_SENS_CAM = 0,
+    PAD_SENS_AIM = 1,
+    PAD_SENS_CROUCH = 2
+} PadSensKind;
 
 typedef enum PadButton {
     PAD_BTN_NONE = 0,
@@ -57,6 +70,9 @@ typedef struct PadConfig {
     int has_menu_pos;
     int menu_pos_x;
     int menu_pos_y;
+    float cam_sens;    /* pad_cam_sens: 0.50 ~ 2.00 (normal right-stick camera) */
+    float aim_sens;    /* pad_aim_sens: 0.50 ~ 2.00 (LT aimed right-stick) */
+    float crouch_sens; /* pad_crouch_sens: 0.50 ~ 2.00 (crouch-fire right-stick) */
     int migrated_from_legacy;
     int has_error;
     int has_conflict;
@@ -81,8 +97,10 @@ typedef struct RiseGameOpts {
 typedef struct RiseOwnership {
     int taken_count;
     int override_count;
+    int art_on_func_warn;
     int action_override[PAD_ACT_COUNT];
     char action_note[PAD_ACT_COUNT][96];
+    char art_func_warn_ui[160];
     char taken_ui[256];
     char native_kept_ui[256];
     char native_kept_log[160];
@@ -103,6 +121,10 @@ int pad_config_set_slot(PadAction act, int slot, PadButton btn,
 int pad_config_set_slot_combo(PadAction act, int slot, PadButton btn,
                               PadButton mod_btn, char *err_buf, size_t err_sz);
 int pad_config_set_menu_pos(int x, int y, char *err_buf, size_t err_sz);
+float pad_sens_clamp(float v);
+int pad_config_set_sens(PadSensKind kind, float val, int flush_disk,
+                        char *err_buf, size_t err_sz);
+int pad_config_flush_ini(void);
 int pad_config_reset_defaults(char *err_buf, size_t err_sz);
 int pad_config_delete_local_ini(char *err_buf, size_t err_sz);
 int pad_config_is_deleted(void);
@@ -119,6 +141,46 @@ void pad_gameopts_get(RiseGameOpts *out);
 void pad_gameopts_set_for_test(const RiseGameOpts *opts);
 void pad_eval_ownership(const PadConfig *cfg, const RiseGameOpts *opts,
                         RiseOwnership *out, int log_overrides);
+
+typedef struct RiseGateDiag {
+    int valid;
+    char ctx[16];
+    int weapon;
+    int ui;
+    int suppress;
+    int fg;
+    int overlay;
+    int port;
+    int nvars;
+    int taken;
+    char detail[32];
+    uint32_t suppress_transitions;
+    uint32_t overlay_suppress_transitions;
+    uint32_t siege_sel_blocks;
+    char last_gate_reason[128];
+} RiseGateDiag;
+
+typedef struct RiseArtStatus {
+    int valid;
+    int port_art_keys;
+    char delivery[16];       /* "native" */
+    uint16_t art_id[3];
+    int16_t cur_gauge[3];
+    int16_t max_gauge[3];
+    int any_equipped;
+} RiseArtStatus;
+
+typedef struct RiseSensLive {
+    int mode;                /* 0=CAM, 1=AIM, 2=CROUCH */
+    float value;
+} RiseSensLive;
+
+void pad_diag_update_gate(const RiseGateDiag *diag);
+void pad_diag_get_gate(RiseGateDiag *out);
+void pad_diag_update_art(const RiseArtStatus *st);
+void pad_diag_get_art(RiseArtStatus *out);
+void pad_diag_update_sens_live(int mode, float value);
+void pad_diag_get_sens_live(RiseSensLive *out);
 
 int pad_button_to_act_code(PadButton b);
 PadButton pad_button_from_act_code(int code);

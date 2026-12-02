@@ -34,6 +34,8 @@ RiseAimGuestSyms g_riseaim_syms = {
     .fn_player_init   = 0x0049A498u,
     .fn_pl_no_input   = 0x0047ECCCu,
     .fn_req_clear     = 0x00485EC4u,
+    .fn_art_hook      = 0x0047EBBCu,
+    .fn_art_ready     = 0x004A26C8u,
     .game_ctx         = 0x01A8CA48u,
     .players          = 0x01A85B58u,
     .options          = 0x01A97F78u,
@@ -218,6 +220,12 @@ static const uint32_t k_sig_fn_req_clear[] = {
     0xe1a022a1u, 0xe201101fu, 0xe3a03001u, 0xe0800102u,
     0xe3012434u, 0xe7b02002u, 0xe1c21113u, 0xe5801000u
 };
+static const uint32_t k_sig_fn_art_hook[] = {
+    0xe92d4070u, 0xe1a04000u, 0xe3a01001u, 0xe5940000u
+};
+static const uint32_t k_sig_fn_art_ready[] = {
+    0xe92d4010u, 0xe1a04000u, 0xe3510002u, 0x8a000006u
+};
 static const uint32_t k_sig_game_ctx[] = {
     0xe59f0000u, 0xe79f0000u, 0xe5900000u, 0xeb0fdd48u, 0xe59f0018u, 0xe79f1000u
 };
@@ -250,6 +258,8 @@ static const GuestSigSpec k_guest_sigs[SYM_G_COUNT] = {
     {SYM_G_FN_PLAYER_INIT,   "FN_PLAYER_INIT",   GSIG_FUNC_DIRECT,    0x0049A498u, 0x0049A498u, 0,  4, 0xFFFFFFFFu, k_sig_fn_player_init},
     {SYM_G_FN_PL_NO_INPUT,   "FN_PL_NO_INPUT",   GSIG_FUNC_DIRECT,    0x0047ECCCu, 0x0047ECCCu, 0,  4, 0xFFFFFFFFu, k_sig_fn_pl_no_input},
     {SYM_G_FN_REQ_CLEAR,     "FN_REQ_CLEAR",     GSIG_FUNC_DIRECT,    0x00485EC4u, 0x00485EC4u, 0,  8, 0xFFFFFFFFu, k_sig_fn_req_clear},
+    {SYM_G_FN_ART_HOOK,      "FN_ART_HOOK",      GSIG_FUNC_DIRECT,    0x0047EBBCu, 0x0047EBBCu, 0,  4, 0xFFFFFFFFu, k_sig_fn_art_hook},
+    {SYM_G_FN_ART_READY,     "FN_ART_READY",     GSIG_FUNC_DIRECT,    0x004A26C8u, 0x004A26C8u, 0,  4, 0xFFFFFFFFu, k_sig_fn_art_ready},
     {SYM_G_GAME_CTX,         "game_ctx",         GSIG_PCREL_GOT_DEREF,0x01A8CA48u, 0x01A8CA48u, 4,  6, 0xFFFFF000u, k_sig_game_ctx},
     {SYM_G_PLAYERS,          "players",          GSIG_PCREL_GOT_DEREF,0x01A85B58u, 0x01A85B58u, 4,  6, 0xFFFFF000u, k_sig_players},
     {SYM_G_OPTIONS,          "options",          GSIG_PCREL_GOT_DEREF,0x01A97F78u, 0x01A97F78u, 8,  6, 0xFFFFF000u, k_sig_options},
@@ -276,6 +286,8 @@ static uint32_t *sym_field_ptr(RiseAimGuestSyms *s, SymGuestId id) {
     case SYM_G_FN_PLAYER_INIT:   return &s->fn_player_init;
     case SYM_G_FN_PL_NO_INPUT:   return &s->fn_pl_no_input;
     case SYM_G_FN_REQ_CLEAR:     return &s->fn_req_clear;
+    case SYM_G_FN_ART_HOOK:      return &s->fn_art_hook;
+    case SYM_G_FN_ART_READY:     return &s->fn_art_ready;
     case SYM_G_GAME_CTX:         return &s->game_ctx;
     case SYM_G_PLAYERS:          return &s->players;
     case SYM_G_OPTIONS:          return &s->options;

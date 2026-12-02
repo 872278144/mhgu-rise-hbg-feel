@@ -31,6 +31,8 @@ typedef enum SymGuestId {
     SYM_G_FN_PLAYER_INIT,
     SYM_G_FN_PL_NO_INPUT,
     SYM_G_FN_REQ_CLEAR,
+    SYM_G_FN_ART_HOOK,
+    SYM_G_FN_ART_READY,
     SYM_G_GAME_CTX,
     SYM_G_PLAYERS,
     SYM_G_OPTIONS,
@@ -70,6 +72,8 @@ typedef struct RiseAimGuestSyms {
     uint32_t fn_player_init;
     uint32_t fn_pl_no_input;
     uint32_t fn_req_clear;
+    uint32_t fn_art_hook;
+    uint32_t fn_art_ready;
     uint32_t game_ctx;
     uint32_t players;
     uint32_t options;

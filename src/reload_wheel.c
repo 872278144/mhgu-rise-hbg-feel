@@ -47,10 +47,9 @@ extern void riseaim_log(const char *fmt, ...);
 #define FN_BG_AMMO_ENTRY 0x002E19B8u
 #define FN_AMMO_IID_TO_AID 0x004793A4u
 #define FN_PL_CAN_AMMO   0x0047C7ECu
-#define FN_PL_NO_INPUT   (g_riseaim_syms.fn_pl_no_input)
-#define PL_NO_INPUT_LR   0x004A7B80u
-#define FN_REQ_CLEAR     (g_riseaim_syms.fn_req_clear)
-#define REQ_CLEAR_WIPE_LR 0x0047EE08u
+#define FN_ART_HOOK      (g_riseaim_syms.fn_art_hook)
+#define ART_HOOK_LR      0x004A7B88u
+#define FN_ART_READY     (g_riseaim_syms.fn_art_ready)
 #define FN_AMMO_GET_SLOT 0x00487FECu
 #define FN_PLAYER_INIT   (g_riseaim_syms.fn_player_init)
 #define FN_AMMO_ADD      (g_riseaim_syms.fn_ammo_add)
@@ -118,11 +117,9 @@ static volatile LONG g_ammo_hook_installed;
 static volatile LONG g_ammo_sync_hook_installed;
 static volatile LONG g_ammo_add_hook_installed;
 static volatile LONG g_pl_init_hook_installed;
-static volatile LONG g_pl_no_input_hook_installed;
-static volatile LONG g_req_clear_hook_installed;
+static volatile LONG g_art_hook_installed;
 static volatile LONG g_art_hook_mismatch_logged;
 static volatile LONG g_pad_art_req;
-static uint32_t g_art_wiped_pl;
 static volatile LONG g_ammo_reset_req = 1;
 static volatile LONG g_sdl_ctrl_key;
 static volatile LONG g_sdl_mod_ctrl;
@@ -439,33 +436,58 @@ static void player_init_hook(CpuPrefix *c) {
     p_fnhook_call_next(c, FN_PLAYER_INIT);
 }
 
-static void req_clear_hook(CpuPrefix *c) {
-    if (c->r[14] == REQ_CLEAR_WIPE_LR) {
-        g_art_wiped_pl = c->r[0];
-    }
-    p_fnhook_call_next(c, FN_REQ_CLEAR);
-}
-
-static void pl_no_input_hook(CpuPrefix *c) {
+static void art_check_hook(CpuPrefix *c) {
     uint32_t pl = c->r[0];
     uint32_t lr = c->r[14];
-    g_art_wiped_pl = 0u;
-    p_fnhook_call_next(c, FN_PL_NO_INPUT);
-    if (lr != PL_NO_INPUT_LR) return;
+    p_fnhook_call_next(c, FN_ART_HOOK);
+    if (lr != ART_HOOK_LR) return;
     if (!InterlockedCompareExchange(&g_enabled, 0, 0)) return;
-    if (!p_input_view_context || !p_input_view_weapon) return;
-    const char *ctx = p_input_view_context();
-    if (!ctx || strcmp(ctx, "FIELD") != 0 || p_input_view_weapon() != 4) return;
+    if (!hunt_hbg_pad_ready()) return;
     if (!sane_guest(pl) || pl != read_local_player()) return;
     uint32_t req = (uint32_t)InterlockedExchange(&g_pad_art_req, 0) & 7u;
-    if (!req || g_art_wiped_pl == pl) return;
+    if (!req) return;
+
+    uint16_t act_st = G_LD16(pl + PL_ACT_ST);
+    uint16_t act_no = G_LD16(pl + PL_ACT_NO);
+    if (is_siege_ammo_select(pl, act_st, act_no)) {
+        riseaim_log("[riseaim/art] skip req=0x%x reason=siege_select act=%x:%02x\n",
+                    req, (unsigned)act_st, (unsigned)act_no);
+        return;
+    }
     uint32_t qptr = guest_readable_rw(G_QUEST_PTR, 4) ? G_LD32(G_QUEST_PTR) : 0u;
     uint32_t q = (sane_guest_data(qptr, 3u) && guest_readable_rw(qptr, 4)) ? G_LD32(qptr) : 0u;
-    if (sane_guest(q) && call_guest4(c, FN_QUEST_STATE, q, 5u, 0u, 0u) == 1u) return;
-    uint32_t next_req = G_LD32(pl + PL_ART_REQ) | req;
+    if (sane_guest(q) && call_guest4(c, FN_QUEST_STATE, q, 5u, 0u, 0u) == 1u) {
+        riseaim_log("[riseaim/art] skip req=0x%x reason=quest_state5 act=%x:%02x\n",
+                    req, (unsigned)act_st, (unsigned)act_no);
+        return;
+    }
+    uint32_t flags4bc = guest_readable_rw(pl + 0x4BCu, 4) ? G_LD32(pl + 0x4BCu) : 0u;
+    if ((flags4bc & 0x2020u) != 0u || act_st == 0u || act_st >= 0x100u) {
+        riseaim_log("[riseaim/art] skip req=0x%x reason=state_busy_guest act=%x:%02x flags4bc=0x%x\n",
+                    req, (unsigned)act_st, (unsigned)act_no, flags4bc);
+        return;
+    }
+
+    uint32_t ok_mask = 0u;
+    for (int k = 0; k < 3; k++) {
+        if (!((req >> k) & 1u)) continue;
+        if (FN_ART_READY && call_guest4(c, FN_ART_READY, pl, (uint32_t)k, 0u, 0u) == 0u) {
+            riseaim_log("[riseaim/art] skip art%d reason=not_ready_guest act=%x:%02x\n",
+                        k + 1, (unsigned)act_st, (unsigned)act_no);
+            continue;
+        }
+        ok_mask |= (1u << (unsigned)k);
+    }
+    if (!ok_mask) return;
+
+    uint32_t next_req = G_LD32(pl + PL_ART_REQ) | ok_mask;
     G_ST32(pl + PL_ART_REQ, next_req);
-    riseaim_log("[riseaim/pad] art_req_applied pl=0x%08x req=0x%x pl_art_req=0x%x\n",
-                pl, req, next_req);
+    for (int k = 0; k < 3; k++) {
+        if ((ok_mask >> k) & 1u) {
+            riseaim_log("[riseaim/art] delivered native art%d pl=0x%08x req=0x%x pl_art_req=0x%x act_before=%x:%02x\n",
+                        k + 1, pl, ok_mask, next_req, (unsigned)act_st, (unsigned)act_no);
+        }
+    }
 }
 
 static void ammo_bar_hook(CpuPrefix *c) {
@@ -938,23 +960,16 @@ static void try_install_ammo_hook(void) {
         try_install_one_hle(FN_PLAYER_INIT, "riseaim:player_init", player_init_hook, &g_pl_init_hook_installed)) {
         riseaim_log("[riseaim/ammo] player_init hook installed=1\n");
     }
-    if ((!g_req_clear_hook_installed || !g_pl_no_input_hook_installed) &&
-        guest_readable_rw(FN_PL_NO_INPUT, 4) && guest_readable_rw(FN_REQ_CLEAR, 4)) {
-        uint32_t w_no_in = G_LD32(FN_PL_NO_INPUT);
-        uint32_t w_req_clr = G_LD32(FN_REQ_CLEAR);
-        if (w_no_in == 0xE92D4830u && w_req_clr == 0xE1A022A1u) {
-            if (!g_req_clear_hook_installed &&
-                try_install_one_hle(FN_REQ_CLEAR, "riseaim:req_clear", req_clear_hook, &g_req_clear_hook_installed)) {
-                riseaim_log("[riseaim/pad] req_clear hook installed=1\n");
+    if (!g_art_hook_installed && FN_ART_HOOK && guest_readable_rw(FN_ART_HOOK, 4)) {
+        uint32_t w_art = G_LD32(FN_ART_HOOK);
+        if (w_art == 0xE92D4070u) {
+            if (try_install_one_hle(FN_ART_HOOK, "riseaim:art_check", art_check_hook, &g_art_hook_installed)) {
+                riseaim_log("[riseaim/art] art_check hook installed=1 fn=0x%08x art_ready=0x%08x (collision-free)\n",
+                            FN_ART_HOOK, FN_ART_READY);
             }
-            if (!g_pl_no_input_hook_installed &&
-                try_install_one_hle(FN_PL_NO_INPUT, "riseaim:pl_no_input", pl_no_input_hook, &g_pl_no_input_hook_installed)) {
-                riseaim_log("[riseaim/pad] pl_no_input hook installed=1\n");
-            }
-        } else if (w_no_in != 0u && w_req_clr != 0u &&
-                   !InterlockedExchange(&g_art_hook_mismatch_logged, 1)) {
-            riseaim_log("[riseaim/pad] ERROR art hook prologue mismatch: pl_no_input=0x%08x req_clear=0x%08x\n",
-                        w_no_in, w_req_clr);
+        } else if (w_art != 0u && !InterlockedExchange(&g_art_hook_mismatch_logged, 1)) {
+            riseaim_log("[riseaim/art] ERROR art_check prologue mismatch: fn=0x%08x word=0x%08x\n",
+                        FN_ART_HOOK, w_art);
         }
     }
 }
@@ -1004,7 +1019,7 @@ static DWORD WINAPI reload_wheel_watcher(LPVOID unused) {
 
         if (!g_ammo_hook_installed || !g_ammo_sync_hook_installed ||
             !g_ammo_add_hook_installed || !g_pl_init_hook_installed ||
-            !g_req_clear_hook_installed || !g_pl_no_input_hook_installed) {
+            !g_art_hook_installed) {
             try_install_ammo_hook();
         }
 
@@ -1121,8 +1136,7 @@ void reload_wheel_stop(void) {
         g_thread = NULL;
     }
     if (p_fnhook_set_outer) {
-        if (InterlockedExchange(&g_pl_no_input_hook_installed, 0)) p_fnhook_set_outer(FN_PL_NO_INPUT, 0);
-        if (InterlockedExchange(&g_req_clear_hook_installed, 0)) p_fnhook_set_outer(FN_REQ_CLEAR, 0);
+        if (InterlockedExchange(&g_art_hook_installed, 0)) p_fnhook_set_outer(FN_ART_HOOK, 0);
     }
     remove_ibs_hook();
     remove_hie_hook();

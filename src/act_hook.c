@@ -111,7 +111,8 @@ void acthook_remove(void) {
     sym_remove_x64_detour(&g_act_detour, riseaim_log);
     g_installed = 0;
     Sleep(50);   // let a call already inside the wrapper return before the DLL goes
-    riseaim_log("[acthook] removed suppressed_total=%llu", (unsigned long long)g_suppressed);
+    riseaim_log("[acthook] removed draw_filter_frames=%llu (suppressed_total=%llu)",
+                (unsigned long long)g_suppressed, (unsigned long long)g_suppressed);
 }
 
 /* ---- input_set detour for gamepad slow-walk scaling ---- */

@@ -21,6 +21,17 @@ int leftdraw_fast_pad_action(int pad_a_rising, int suppressed,
                              int ammo_cur, int ammo_max,
                              int siege_select, int already_reloading);
 
+int leftdraw_fast_is_siege_select_ui(int act_valid, uint16_t act_st,
+                                     uint16_t act_no, uint32_t st_flags);
+uint64_t leftdraw_fast_eval_crouch_step_for_test(int ui_blocked, int drawn,
+                                                 int in_crouch,
+                                                 uint32_t raw_btn_mask,
+                                                 uint32_t prev_act_mask,
+                                                 const void *pad_cfg,
+                                                 uint64_t *io_hold_hbg,
+                                                 uint64_t *io_pulse_hbg,
+                                                 uint32_t *out_act_mask);
+
 void leftdraw_fast_start(int enabled);
 void leftdraw_fast_stop(void);
 void leftdraw_fast_on_sdl_attack_a(int is_down);

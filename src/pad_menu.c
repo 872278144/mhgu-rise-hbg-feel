@@ -3,6 +3,7 @@
 #include "sym_resolve.h"
 
 #include <windows.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -67,6 +68,8 @@ typedef bool  (*fn_igCollapsingHeader_TreeNodeFlags)(const char *label, int flag
 typedef void *(*fn_igGetMainViewport)(void);
 typedef void  (*fn_igPushStyleVar_Vec2)(int idx, PadImVec2 val);
 typedef void  (*fn_igPopStyleVar)(int count);
+typedef bool  (*fn_igSliderFloat)(const char *label, float *v, float v_min, float v_max, const char *format, int flags);
+typedef void  (*fn_igSetNextItemWidth)(float item_width);
 
 static fn_igBegin p_igBegin;
 static fn_igEnd p_igEnd;
@@ -100,6 +103,8 @@ static fn_igCollapsingHeader_TreeNodeFlags p_igCollapsingHeader;
 static fn_igGetMainViewport p_igGetMainViewport;
 static fn_igPushStyleVar_Vec2 p_igPushStyleVar_Vec2;
 static fn_igPopStyleVar p_igPopStyleVar;
+static fn_igSliderFloat p_igSliderFloat;
+static fn_igSetNextItemWidth p_igSetNextItemWidth;
 
 typedef void (*fn_forge_imgui_run)(void *cpu, int kind);
 typedef int  (*fn_forge_plugin_titles)(const char **out, int max);
@@ -134,6 +139,8 @@ static int g_last_saved_x = 0;
 static int g_last_saved_y = 0;
 static int g_has_saved_pos = 0;
 static uint64_t g_last_pos_save_ms = 0;
+static int g_sens_dirty = 0;
+static uint64_t g_last_sens_save_ms = 0;
 static char g_ui_msg[256];
 static int g_ui_msg_err = 0;
 
@@ -367,13 +374,77 @@ static float current_ui_scale_ex(float *out_work_x, float *out_work_y,
     return s > 1.0f ? s : 1.0f;
 }
 
+static void draw_sens_row(float sc, const char *label, const char *id_suffix,
+                          PadSensKind kind, float cur_val) {
+    p_igAlignTextToFramePadding();
+    p_igText("%s", label);
+    p_igSameLine(200.0f * sc, 6.0f * sc);
+
+    char btn_dec[24], btn_inc[24], sl_id[24];
+    snprintf(btn_dec, sizeof btn_dec, "<##dec_%s", id_suffix);
+    snprintf(btn_inc, sizeof btn_inc, ">##inc_%s", id_suffix);
+    snprintf(sl_id, sizeof sl_id, "##sl_%s", id_suffix);
+
+    int changed = 0;
+    float nv = cur_val;
+    if (p_igSmallButton(btn_dec)) {
+        nv = pad_sens_clamp(cur_val - PAD_SENS_STEP);
+        changed = 1;
+    }
+    p_igSameLine(0.0f, 4.0f * sc);
+    if (p_igSliderFloat) {
+        if (p_igSetNextItemWidth) p_igSetNextItemWidth(170.0f * sc);
+        float tmp = cur_val;
+        if (p_igSliderFloat(sl_id, &tmp, PAD_SENS_MIN, PAD_SENS_MAX, "%.2f", 0)) {
+            nv = pad_sens_clamp(tmp);
+            if (fabsf(nv - cur_val) >= 0.004f) changed = 2;
+        }
+    } else {
+        p_igText("%.2f", (double)cur_val);
+    }
+    p_igSameLine(0.0f, 4.0f * sc);
+    if (p_igSmallButton(btn_inc)) {
+        nv = pad_sens_clamp(cur_val + PAD_SENS_STEP);
+        changed = 1;
+    }
+
+    if (changed) {
+        uint64_t now = GetTickCount64();
+        int flush_now = (changed == 1) || (!g_last_sens_save_ms || now - g_last_sens_save_ms >= 200ull);
+        pad_config_set_sens(kind, nv, flush_now, NULL, 0);
+        if (flush_now) {
+            g_sens_dirty = 0;
+            g_last_sens_save_ms = now;
+        } else {
+            g_sens_dirty = 1;
+        }
+        snprintf(g_ui_msg, sizeof g_ui_msg, "已即时生效: %s = %.2f", label, (double)nv);
+        g_ui_msg_err = 0;
+    }
+}
+
 static void draw_gamepad_contents(float sc, const char *table_id) {
     PadConfig cfg;
     RiseGameOpts gopts;
     RiseOwnership own;
+    RiseArtStatus art_st;
+    RiseGateDiag gate_dg;
+    RiseSensLive sens_live;
     pad_config_get(&cfg);
     pad_gameopts_get(&gopts);
     pad_eval_ownership(&cfg, &gopts, &own, 0);
+    pad_diag_get_art(&art_st);
+    pad_diag_get_gate(&gate_dg);
+    pad_diag_get_sens_live(&sens_live);
+
+    if (g_sens_dirty) {
+        uint64_t now = GetTickCount64();
+        if (!g_last_sens_save_ms || now - g_last_sens_save_ms >= 250ull) {
+            pad_config_flush_ini();
+            g_sens_dirty = 0;
+            g_last_sens_save_ms = now;
+        }
+    }
 
     PadImVec4 col_title = {0.45f, 0.85f, 1.0f, 1.0f};
     PadImVec4 col_ok    = {0.40f, 0.92f, 0.45f, 1.0f};
@@ -381,10 +452,20 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     PadImVec4 col_err   = {1.00f, 0.38f, 0.38f, 1.0f};
     PadImVec4 col_dim   = {0.72f, 0.78f, 0.86f, 1.0f};
 
-    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.3 · 手柄自定义键位（接管制 · 仅任务内持重弩生效）");
+    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.4 · 手柄自定义键位（接管制 · 仅任务内持重弩生效 · art_delivery=%s）",
+                    art_st.delivery[0] ? art_st.delivery : "native");
     p_igTextColored(col_ok, "%s", own.taken_ui);
     p_igTextColored(col_title, "%s", own.native_kept_ui);
     p_igTextColored(col_dim, "%s", own.gameopt_ui);
+    if (gate_dg.valid && (gate_dg.overlay || gate_dg.overlay_suppress_transitions > 0u)) {
+        p_igTextColored(col_dim, "覆层提示: 打开 F1 设置/金手指或 Insert 菜单时宿主会暂置 suppress=1，关闭覆层后自动恢复任务内接管 (taken=14)");
+    }
+    if (own.art_on_func_warn) {
+        p_igTextColored(col_warn, "警告: %s", own.art_func_warn_ui);
+    }
+    if (art_st.valid && !art_st.any_equipped) {
+        p_igTextColored(col_warn, "提示: 未检测到已装备的狩技（新角色默认未装备狩技，请先在道具箱装备后再测试）");
+    }
     if (own.override_count > 0) {
         for (int a = 0; a < PAD_ACT_COUNT; a++) {
             if (own.action_override[a]) {
@@ -410,7 +491,7 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     } else if (cfg.status_msg[0]) {
         p_igTextColored(col_ok, "状态: %s", cfg.status_msg);
     } else {
-        p_igTextColored(col_ok, "状态: 已就绪 (v1.1.3 崛起重弩手感 · 局外与聊天不接管)");
+        p_igTextColored(col_ok, "状态: 已就绪 (v1.1.4 崛起重弩手感 · 局外与聊天不接管)");
     }
 
     PadImVec2 tbl_sz = {0.0f, 0.0f};
@@ -481,6 +562,23 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     }
     if (pushed_vars && p_igPopStyleVar) {
         p_igPopStyleVar(pushed_vars);
+    }
+
+    p_igSeparator();
+    p_igTextColored(col_title, "手柄右摇杆灵敏度（仅手柄 · 0.50~2.00 · 步进 0.05 · 优先级：蹲射 > 瞄准 > 视角）");
+    draw_sens_row(sc, "视角灵敏度 (平时转视角)", "cam", PAD_SENS_CAM, cfg.cam_sens);
+    draw_sens_row(sc, "瞄准灵敏度 (按住 LT)",   "aim", PAD_SENS_AIM, cfg.aim_sens);
+    draw_sens_row(sc, "蹲射灵敏度 (蹲射状态)",  "crh", PAD_SENS_CROUCH, cfg.crouch_sens);
+    {
+        PadConfig latest;
+        pad_config_get(&latest);
+        const char *mname = (sens_live.mode == 2) ? "CROUCH" :
+                            (sens_live.mode == 1) ? "AIM" : "CAM";
+        float mval = (sens_live.mode == 2) ? latest.crouch_sens :
+                     (sens_live.mode == 1) ? latest.aim_sens : latest.cam_sens;
+        p_igTextColored(col_ok, "灵敏度 视角=%.2f 瞄准=%.2f 蹲射=%.2f · 当前=%s(%.2f)",
+                        (double)latest.cam_sens, (double)latest.aim_sens,
+                        (double)latest.crouch_sens, mname, (double)mval);
     }
 
     p_igSeparator();
@@ -561,7 +659,7 @@ static void draw_gamepad_window(void) {
     float wx = 0.0f, wy = 0.0f, ww = 1280.0f, wh = 720.0f;
     float sc = current_ui_scale_ex(&wx, &wy, &ww, &wh);
     float win_w = 820.0f * sc;
-    float win_h = 740.0f * sc;
+    float win_h = 840.0f * sc;
     if (win_w > ww - 16.0f) win_w = ww - 16.0f;
     if (win_h > wh - 16.0f) win_h = wh - 16.0f;
 
@@ -655,9 +753,9 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
         float sc = current_ui_scale_ex(NULL, NULL, NULL, NULL);
         bool open = true;
         if (p_igCollapsingHeader) {
-            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.3)", IMGUI_TREENODE_DEFAULT_OPEN);
+            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.4)", IMGUI_TREENODE_DEFAULT_OPEN);
         } else {
-            p_igText("Rise Aim v1.1.3 - 重弩手柄键位设置");
+            p_igText("Rise Aim v1.1.4 - 重弩手柄键位设置");
         }
         if (open) {
             PadImVec2 bsz = {200.0f * sc, 0.0f};
@@ -684,6 +782,10 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
         }
         if (!forge_active && g_prev_forge_active) {
             maybe_save_window_pos(1);
+            if (g_sens_dirty) {
+                pad_config_flush_ini();
+                g_sens_dirty = 0;
+            }
             cancel_capture();
         }
         g_prev_forge_active = forge_active;
@@ -697,14 +799,14 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
 static int hooked_forge_plugin_titles(const char **out, int max) {
     int n = g_fpt_tramp ? g_fpt_tramp(out, max) : 0;
     if (InterlockedCompareExchange(&g_menu_enabled, 0, 0) && out && n >= 0 && n < max) {
-        out[n++] = "riseaim - 崛起重弩手感 v1.1.3  (手柄设置 → 左侧 Plugin UI)";
+        out[n++] = "riseaim - 崛起重弩手感 v1.1.4  (手柄设置 → 左侧 Plugin UI)";
     }
     return n;
 }
 
 #if defined(_WIN64)
 static int resolve_cimgui_symbols(HMODULE exe) {
-    static const char *const k_names[30] = {
+    static const char *const k_names[32] = {
         "igBegin", "igEnd", "igSetNextWindowPos", "igSetNextWindowSize", "igSetNextWindowFocus",
         "igText", "igTextColored", "igSeparator", "igSameLine", "igSpacing",
         "igButton", "igSmallButton", "igPushID_Int", "igPopID",
@@ -712,11 +814,11 @@ static int resolve_cimgui_symbols(HMODULE exe) {
         "igTableSetColumnIndex", "igAlignTextToFramePadding", "igIsKeyPressed_Bool",
         "igFindWindowByName", "igGetCurrentWindow", "igBringWindowToFocusFront",
         "igBringWindowToDisplayFront", "igCollapsingHeader_TreeNodeFlags", "igGetMainViewport",
-        "igPushStyleVar_Vec2", "igPopStyleVar"
+        "igPushStyleVar_Vec2", "igPopStyleVar", "igSliderFloat", "igSetNextItemWidth"
     };
-    void *ptrs[30];
+    void *ptrs[32];
     const char *src = NULL;
-    sym_resolve_cimgui_table(exe, k_names, 30, ptrs, &src, riseaim_log);
+    sym_resolve_cimgui_table(exe, k_names, 32, ptrs, &src, riseaim_log);
 
     p_igBegin                    = (fn_igBegin)ptrs[0];
     p_igEnd                      = (fn_igEnd)ptrs[1];
@@ -748,6 +850,8 @@ static int resolve_cimgui_symbols(HMODULE exe) {
     p_igGetMainViewport          = (fn_igGetMainViewport)ptrs[27];
     p_igPushStyleVar_Vec2        = (fn_igPushStyleVar_Vec2)ptrs[28];
     p_igPopStyleVar              = (fn_igPopStyleVar)ptrs[29];
+    p_igSliderFloat              = (fn_igSliderFloat)ptrs[30];
+    p_igSetNextItemWidth         = (fn_igSetNextItemWidth)ptrs[31];
 
     return p_igBegin && p_igEnd && p_igSetNextWindowPos && p_igSetNextWindowSize &&
            p_igSetNextWindowFocus && p_igText && p_igTextColored && p_igSeparator &&

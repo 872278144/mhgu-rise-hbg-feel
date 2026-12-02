@@ -3,6 +3,7 @@
 #include "sym_resolve.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -185,10 +186,65 @@ static SRWLOCK g_pad_lock = SRWLOCK_INIT;
 static PadConfig g_cfg;
 static RiseGameOpts g_gameopts;
 static int g_gameopts_logged;
+static RiseGateDiag g_gate_diag;
+static RiseArtStatus g_art_status;
+static RiseSensLive g_sens_live = {0, PAD_DEFAULT_CAM_SENS};
 static char g_ini_path[MAX_PATH];
 static WIN32_FILE_ATTRIBUTE_DATA g_last_attr;
 static int g_last_attr_valid;
 static volatile LONG g_ini_deleted;
+
+float pad_sens_clamp(float v) {
+    if (!isfinite(v)) return PAD_DEFAULT_CAM_SENS;
+    if (v < PAD_SENS_MIN) v = PAD_SENS_MIN;
+    if (v > PAD_SENS_MAX) v = PAD_SENS_MAX;
+    float stepped = floorf(v * 20.0f + 0.5f) / 20.0f;
+    if (stepped < PAD_SENS_MIN) stepped = PAD_SENS_MIN;
+    if (stepped > PAD_SENS_MAX) stepped = PAD_SENS_MAX;
+    return stepped;
+}
+
+void pad_diag_update_gate(const RiseGateDiag *diag) {
+    if (!diag) return;
+    AcquireSRWLockExclusive(&g_pad_lock);
+    g_gate_diag = *diag;
+    ReleaseSRWLockExclusive(&g_pad_lock);
+}
+
+void pad_diag_get_gate(RiseGateDiag *out) {
+    if (!out) return;
+    AcquireSRWLockShared(&g_pad_lock);
+    *out = g_gate_diag;
+    ReleaseSRWLockShared(&g_pad_lock);
+}
+
+void pad_diag_update_art(const RiseArtStatus *st) {
+    if (!st) return;
+    AcquireSRWLockExclusive(&g_pad_lock);
+    g_art_status = *st;
+    ReleaseSRWLockExclusive(&g_pad_lock);
+}
+
+void pad_diag_get_art(RiseArtStatus *out) {
+    if (!out) return;
+    AcquireSRWLockShared(&g_pad_lock);
+    *out = g_art_status;
+    ReleaseSRWLockShared(&g_pad_lock);
+}
+
+void pad_diag_update_sens_live(int mode, float value) {
+    AcquireSRWLockExclusive(&g_pad_lock);
+    g_sens_live.mode = mode;
+    g_sens_live.value = value;
+    ReleaseSRWLockExclusive(&g_pad_lock);
+}
+
+void pad_diag_get_sens_live(RiseSensLive *out) {
+    if (!out) return;
+    AcquireSRWLockShared(&g_pad_lock);
+    *out = g_sens_live;
+    ReleaseSRWLockShared(&g_pad_lock);
+}
 
 static void norm_tok(const char *src, char *dst, size_t sz) {
     size_t n = 0;
@@ -343,6 +399,9 @@ void pad_config_defaults(PadConfig *cfg) {
     memset(cfg, 0, sizeof *cfg);
     cfg->ini_version = PAD_INI_VERSION;
     cfg->enabled = 1;
+    cfg->cam_sens = PAD_DEFAULT_CAM_SENS;
+    cfg->aim_sens = PAD_DEFAULT_AIM_SENS;
+    cfg->crouch_sens = PAD_DEFAULT_CROUCH_SENS;
     for (int a = 0; a < PAD_ACT_COUNT; a++) {
         cfg->keys[a][0] = k_actions[a].def1;
         cfg->combo[a][0] = k_actions[a].def_mod1;
@@ -558,6 +617,30 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
                     /* Ignored cleanly in takeover mode */
                     continue;
                 }
+                if (strcmp(knorm, "padcamsens") == 0) {
+                    char *endp = NULL;
+                    float v = strtof(val, &endp);
+                    if (endp != val && *trim_s(endp) == '\0' && isfinite(v)) {
+                        parsed.cam_sens = pad_sens_clamp(v);
+                    }
+                    continue;
+                }
+                if (strcmp(knorm, "padaimsens") == 0) {
+                    char *endp = NULL;
+                    float v = strtof(val, &endp);
+                    if (endp != val && *trim_s(endp) == '\0' && isfinite(v)) {
+                        parsed.aim_sens = pad_sens_clamp(v);
+                    }
+                    continue;
+                }
+                if (strcmp(knorm, "padcrouchsens") == 0) {
+                    char *endp = NULL;
+                    float v = strtof(val, &endp);
+                    if (endp != val && *trim_s(endp) == '\0' && isfinite(v)) {
+                        parsed.crouch_sens = pad_sens_clamp(v);
+                    }
+                    continue;
+                }
 
                 int act = find_action_by_key(key);
                 if (act < 0) {
@@ -653,24 +736,31 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
 
     parsed.has_menu_pos = (parsed.has_menu_pos == 3) ? 1 : 0;
 
-    /* Auto-migrate legacy v1.1.0/v1.1.1 configs (ini_version < 3) to v1.1.3 Rise defaults */
-    if (saw_gamepad_sec && parsed.ini_version < PAD_INI_VERSION &&
+    /* Auto-migrate legacy v1.1.0/v1.1.1 configs (ini_version < 3) to Rise defaults.
+       IMPORTANT: Preserve v1.1.3 (ini_version == 3) custom keybinds while filling new v1.1.4 sensitivity keys. */
+    if (saw_gamepad_sec && parsed.ini_version < 3 &&
         (saw_pad_walk || saw_legacy_run_l3 || saw_legacy_dpad_switch ||
-         (parsed.ini_version > 0 && parsed.ini_version < PAD_INI_VERSION))) {
+         (parsed.ini_version > 0 && parsed.ini_version < 3))) {
         int keep_en = parsed.enabled;
         int keep_has_pos = parsed.has_menu_pos;
         int keep_x = parsed.menu_pos_x;
         int keep_y = parsed.menu_pos_y;
+        float keep_cam = parsed.cam_sens;
+        float keep_aim = parsed.aim_sens;
+        float keep_crouch = parsed.crouch_sens;
         pad_config_defaults(&parsed);
         parsed.enabled = keep_en;
         parsed.has_menu_pos = keep_has_pos;
         parsed.menu_pos_x = keep_x;
         parsed.menu_pos_y = keep_y;
+        parsed.cam_sens = keep_cam;
+        parsed.aim_sens = keep_aim;
+        parsed.crouch_sens = keep_crouch;
         parsed.ini_version = PAD_INI_VERSION;
         parsed.migrated_from_legacy = 1;
         snprintf(parsed.status_msg, sizeof parsed.status_msg,
-                 "已自动迁移旧版键位至 v1.1.3 崛起默认 (ini_version=%d)", PAD_INI_VERSION);
-        riseaim_log("[riseaim/pad] migrated v1.1.0 keys -> v1.1.3 defaults (ini_version=%d pad_walk=%d run_l3=%d dpad_sw=%d)\n",
+                 "已自动迁移旧版键位至 v1.1.4 崛起默认 (ini_version=%d)", PAD_INI_VERSION);
+        riseaim_log("[riseaim/pad] migrated v1.1.0 keys -> v1.1.4 defaults (ini_version=%d pad_walk=%d run_l3=%d dpad_sw=%d)\n",
                     PAD_INI_VERSION, saw_pad_walk, saw_legacy_run_l3, saw_legacy_dpad_switch);
     } else if (parsed.ini_version < PAD_INI_VERSION) {
         parsed.ini_version = PAD_INI_VERSION;
@@ -716,6 +806,15 @@ size_t pad_config_format_section(const PadConfig *cfg, char *buf, size_t sz) {
         char v[64];
         pad_config_format_action(cfg, (PadAction)a, v, sizeof v);
         w = snprintf(buf + pos, sz - pos, "%s=%s\n", k_actions[a].ini_key, v);
+        if (w > 0) pos += (size_t)w;
+    }
+    if (pos + 1 < sz) {
+        float cs = cfg ? pad_sens_clamp(cfg->cam_sens) : PAD_DEFAULT_CAM_SENS;
+        float as = cfg ? pad_sens_clamp(cfg->aim_sens) : PAD_DEFAULT_AIM_SENS;
+        float crs = cfg ? pad_sens_clamp(cfg->crouch_sens) : PAD_DEFAULT_CROUCH_SENS;
+        w = snprintf(buf + pos, sz - pos,
+                     "pad_cam_sens=%.2f\npad_aim_sens=%.2f\npad_crouch_sens=%.2f\n",
+                     (double)cs, (double)as, (double)crs);
         if (w > 0) pos += (size_t)w;
     }
     if (cfg && cfg->has_menu_pos && pos + 1 < sz) {
@@ -1020,6 +1119,31 @@ void pad_eval_ownership(const PadConfig *cfg, const RiseGameOpts *opts,
             }
         }
     }
+
+    /* 3. Warn if any Hunter Art is bound on the Function key / LB (overlaps CraftWheel & LB item/ammo combos) */
+    for (int a = PAD_ACT_ART1; a <= PAD_ACT_ART3 && !out->art_on_func_warn; a++) {
+        for (int s = 0; s < 2; s++) {
+            PadButton k = cfg->keys[a][s];
+            PadButton m = cfg->combo[a][s];
+            if (k == PAD_BTN_NONE || m == PAD_BTN_NONE) continue;
+            PadButton pm = resolve_mod_phys(cfg, m);
+            int on_func = (m == PAD_BTN_FUNC) ||
+                          (pm != PAD_BTN_NONE &&
+                           (pm == cfg->keys[PAD_ACT_FUNC][0] ||
+                            (cfg->keys[PAD_ACT_FUNC][1] != PAD_BTN_NONE && pm == cfg->keys[PAD_ACT_FUNC][1]) ||
+                            pm == PAD_BTN_LB));
+            if (on_func) {
+                out->art_on_func_warn = 1;
+                snprintf(out->art_func_warn_ui, sizeof out->art_func_warn_ui,
+                         "狩技绑定在功能键上，与快捷轮盘/切道具重叠，建议改用 RB+X/Y/B");
+                if (log_overrides) {
+                    riseaim_log("[riseaim/pad] WARN %s (action=%s)\n",
+                                out->art_func_warn_ui, k_actions[a].ini_key);
+                }
+                break;
+            }
+        }
+    }
 }
 
 int pad_gameopts_poll(RiseGameOpts *out) {
@@ -1136,6 +1260,8 @@ static void log_active_summary(const PadConfig *cfg, const char *tag) {
                 interact_s, crouch_s, sneak_s, lock_s, func_s, run_s);
     riseaim_log("[riseaim/pad] %s ammo=%s/%s item=%s/%s arts=%s/%s/%s chat=%s\n",
                 tag, au_s, ad_s, il_s, ir_s, a1_s, a2_s, a3_s, chat_s);
+    riseaim_log("[riseaim/pad] %s sens cam=%.2f aim=%.2f crouch=%.2f\n",
+                tag, (double)cfg->cam_sens, (double)cfg->aim_sens, (double)cfg->crouch_sens);
 }
 
 static int load_from_disk_locked(int is_reload) {
@@ -1281,8 +1407,19 @@ int pad_config_set_slot_combo(PadAction act, int slot, PadButton btn,
             snprintf(cdesc, sizeof cdesc, "%s", pad_button_name(cbtn));
         }
         char msg[256];
-        snprintf(msg, sizeof msg, "CONFLICT: %s already bound to %s",
-                 cdesc, k_actions[other].ini_key);
+        int art_on_func = (act >= PAD_ACT_ART1 && act <= PAD_ACT_ART3) &&
+                          (mod_btn == PAD_BTN_FUNC || mod_btn == PAD_BTN_LB ||
+                           (mod_btn != PAD_BTN_NONE &&
+                            (mod_btn == g_cfg.keys[PAD_ACT_FUNC][0] ||
+                             (g_cfg.keys[PAD_ACT_FUNC][1] != PAD_BTN_NONE && mod_btn == g_cfg.keys[PAD_ACT_FUNC][1]))));
+        if (art_on_func) {
+            snprintf(msg, sizeof msg,
+                     "狩技绑定在功能键上，与快捷轮盘/切道具重叠，建议改用 RB+X/Y/B (CONFLICT: %s -> %s)",
+                     cdesc, k_actions[other].ini_key);
+        } else {
+            snprintf(msg, sizeof msg, "CONFLICT: %s already bound to %s",
+                     cdesc, k_actions[other].ini_key);
+        }
         if (err_buf && err_sz) snprintf(err_buf, err_sz, "%s", msg);
         g_cfg.has_conflict = 1;
         g_cfg.status_is_err = 1;
@@ -1345,6 +1482,47 @@ int pad_config_set_menu_pos(int x, int y, char *err_buf, size_t err_sz) {
     return saved;
 }
 
+int pad_config_set_sens(PadSensKind kind, float val, int flush_disk,
+                        char *err_buf, size_t err_sz) {
+    if (err_buf && err_sz) err_buf[0] = '\0';
+    float clamped = pad_sens_clamp(val);
+    const char *kname = (kind == PAD_SENS_AIM) ? "pad_aim_sens" :
+                        (kind == PAD_SENS_CROUCH) ? "pad_crouch_sens" : "pad_cam_sens";
+
+    AcquireSRWLockExclusive(&g_pad_lock);
+    float *slot = (kind == PAD_SENS_AIM) ? &g_cfg.aim_sens :
+                  (kind == PAD_SENS_CROUCH) ? &g_cfg.crouch_sens : &g_cfg.cam_sens;
+    int changed = (fabsf(*slot - clamped) >= 0.004f);
+    *slot = clamped;
+    g_cfg.ini_version = PAD_INI_VERSION;
+    int saved = 1;
+    if (flush_disk && !pad_config_is_deleted()) {
+        saved = save_ini_locked(&g_cfg);
+    }
+    if (changed) {
+        snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
+                 "灵敏度已更新: %s=%.2f", kname, (double)clamped);
+        g_cfg.status_is_err = 0;
+    }
+    float cs = g_cfg.cam_sens, as = g_cfg.aim_sens, crs = g_cfg.crouch_sens;
+    ReleaseSRWLockExclusive(&g_pad_lock);
+
+    if (changed) {
+        riseaim_log("[riseaim/pad] sens_set %s=%.2f (cam=%.2f aim=%.2f crouch=%.2f saved=%d)\n",
+                    kname, (double)clamped, (double)cs, (double)as, (double)crs,
+                    flush_disk ? saved : 0);
+    }
+    return 1;
+}
+
+int pad_config_flush_ini(void) {
+    if (pad_config_is_deleted()) return 0;
+    AcquireSRWLockExclusive(&g_pad_lock);
+    int saved = save_ini_locked(&g_cfg);
+    ReleaseSRWLockExclusive(&g_pad_lock);
+    return saved;
+}
+
 int pad_config_reset_defaults(char *err_buf, size_t err_sz) {
     if (err_buf && err_sz) err_buf[0] = '\0';
     AcquireSRWLockExclusive(&g_pad_lock);
@@ -1391,6 +1569,9 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
     AcquireSRWLockShared(&g_pad_lock);
     PadConfig cfg_snap = g_cfg;
     RiseGameOpts opts_snap = g_gameopts;
+    RiseGateDiag gate_snap = g_gate_diag;
+    RiseArtStatus art_snap = g_art_status;
+    RiseSensLive sens_snap = g_sens_live;
     int ini_del = pad_config_is_deleted();
     if (g_ini_path[0]) {
         snprintf(diag_path, sizeof diag_path, "%s", g_ini_path);
@@ -1418,7 +1599,7 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     fprintf(f, "=== Rise Aim (崛起重弩手感 Mod) Diagnostics ===\n");
-    fprintf(f, "version: v1.1.3\n");
+    fprintf(f, "version: v1.1.4\n");
     fprintf(f, "timestamp: %04u-%02u-%02u %02u:%02u:%02u\n",
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     fprintf(f, "port_version: %s (known=%d accepted=%d)\n",
@@ -1443,9 +1624,49 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
                     k_actions[a].ini_key, bdesc, own.action_note[a]);
         }
     }
+    if (own.art_on_func_warn) {
+        fprintf(f, "  warn: %s\n", own.art_func_warn_ui);
+    }
     if (cfg_snap.status_msg[0]) {
         fprintf(f, "status_msg: %s\n", cfg_snap.status_msg);
     }
+
+    fprintf(f, "\n[Gamepad Sensitivity]\n");
+    {
+        const char *mname = (sens_snap.mode == 2) ? "CROUCH" :
+                            (sens_snap.mode == 1) ? "AIM" : "CAM";
+        fprintf(f, "pad_cam_sens=%.2f pad_aim_sens=%.2f pad_crouch_sens=%.2f active=%s(%.2f)\n",
+                (double)cfg_snap.cam_sens, (double)cfg_snap.aim_sens,
+                (double)cfg_snap.crouch_sens, mname, (double)sens_snap.value);
+    }
+
+    fprintf(f, "\n[Hunter Art Delivery & Equipped Status]\n");
+    fprintf(f, "art_delivery=%s port_art_keys=%d valid=%d any_equipped=%d\n",
+            art_snap.delivery[0] ? art_snap.delivery : "native",
+            art_snap.port_art_keys, art_snap.valid, art_snap.any_equipped);
+    for (int k = 0; k < 3; k++) {
+        fprintf(f, "  art%d: id=%u gauge=%d/%d\n",
+                k + 1, (unsigned)art_snap.art_id[k],
+                (int)art_snap.cur_gauge[k], (int)art_snap.max_gauge[k]);
+    }
+    if (art_snap.valid && !art_snap.any_equipped) {
+        fprintf(f, "  notice: 未检测到已装备的狩技（新角色默认未装备狩技）\n");
+    }
+
+    fprintf(f, "\n[Gate & Input Suppression]\n");
+    fprintf(f, "valid=%d ctx=%s weapon=%d taken=%d ui=%d suppress=%d fg=%d overlay=%d port=%d nvars=%d detail=%s\n",
+            gate_snap.valid, gate_snap.ctx[0] ? gate_snap.ctx : "?",
+            gate_snap.weapon, gate_snap.taken, gate_snap.ui, gate_snap.suppress,
+            gate_snap.fg, gate_snap.overlay, gate_snap.port, gate_snap.nvars,
+            gate_snap.detail[0] ? gate_snap.detail : "none");
+    fprintf(f, "suppress_transitions=%u overlay_suppress_transitions=%u siege_sel_blocks=%u\n",
+            (unsigned)gate_snap.suppress_transitions,
+            (unsigned)gate_snap.overlay_suppress_transitions,
+            (unsigned)gate_snap.siege_sel_blocks);
+    fprintf(f, "last_gate_reason=%s\n",
+            gate_snap.last_gate_reason[0] ? gate_snap.last_gate_reason : "(none)");
+    fprintf(f, "note: host->suppress=1 occurs when Recomp Settings (F1 / Plus+Minus), Forge menu (Insert), or text input is open; closing the overlay restores taken=14 immediately.\n");
+
     fprintf(f, "\n[Resolved Guest Symbols (sig=%u/%u table=%u/%u fail=%u)]\n",
             (unsigned)g_riseaim_syms.sig_count, (unsigned)SYM_G_COUNT,
             (unsigned)g_riseaim_syms.table_count, (unsigned)SYM_G_COUNT,
@@ -1455,6 +1676,7 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
         "AIM_CAMERA", "STICK_HEADING", "AIM_TURN", "SET_ACTION", "SET_ACTION_VT",
         "ROOT_MOTION", "ANIM_MOTION", "BODY_TURN", "FN_AMMO_BAR", "FN_AMMO_SYNC",
         "FN_AMMO_ADD", "FN_PLAYER_INIT", "FN_PL_NO_INPUT", "FN_REQ_CLEAR",
+        "FN_ART_HOOK", "FN_ART_READY",
         "game_ctx", "players", "options", "quest"
     };
     const uint32_t sym_vals[SYM_G_COUNT] = {
@@ -1467,6 +1689,7 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
         g_riseaim_syms.fn_ammo_bar, g_riseaim_syms.fn_ammo_sync,
         g_riseaim_syms.fn_ammo_add, g_riseaim_syms.fn_player_init,
         g_riseaim_syms.fn_pl_no_input, g_riseaim_syms.fn_req_clear,
+        g_riseaim_syms.fn_art_hook, g_riseaim_syms.fn_art_ready,
         g_riseaim_syms.game_ctx, g_riseaim_syms.players,
         g_riseaim_syms.options, g_riseaim_syms.quest
     };
