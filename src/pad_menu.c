@@ -197,6 +197,13 @@ static int g_test_chord_phase = 0;
 static int g_test_chord_mod = 0;
 static int g_test_chord_btn = 0;
 static int g_test_chord_ticks = 0;
+static int g_test_seq_kind = 0; /* 1=btn_timed, 2=combo_timed */
+static int g_test_seq_btn1 = 0;
+static int g_test_seq_btn2 = 0;
+static uint64_t g_test_seq_start_ms = 0;
+static uint64_t g_test_seq_t1_ms = 0;
+static uint64_t g_test_seq_t2_ms = 0;
+static int g_test_seq_btn2_down = 0;
 
 static void test_vpad_detach(void) {
     HMODULE sdl = GetModuleHandleA("SDL3.dll");
@@ -292,6 +299,53 @@ static void test_vpad_set_axis(int axis, int16_t val) {
     if (p_set) p_set(g_test_vpad_joy, axis, val);
 }
 
+static void test_vpad_tick_timed(void) {
+    if (!g_test_seq_kind || !g_test_vpad_joy) return;
+    uint64_t elapsed = GetTickCount64() - g_test_seq_start_ms;
+    if (g_test_seq_kind == 1) {
+        if (elapsed >= g_test_seq_t1_ms) {
+            test_vpad_set_btn(g_test_seq_btn1, false);
+            g_test_seq_kind = 0;
+        }
+    } else if (g_test_seq_kind == 2) {
+        if (!g_test_seq_btn2_down && elapsed >= g_test_seq_t1_ms) {
+            test_vpad_set_btn(g_test_seq_btn2, true);
+            g_test_seq_btn2_down = 1;
+        }
+        if (elapsed >= g_test_seq_t2_ms) {
+            test_vpad_set_btn(g_test_seq_btn2, false);
+            test_vpad_set_btn(g_test_seq_btn1, false);
+            g_test_seq_kind = 0;
+            g_test_seq_btn2_down = 0;
+        }
+    }
+}
+
+static void test_vpad_start_btn_timed(int btn, uint64_t hold_ms) {
+    g_test_chord_phase = 0;
+    g_test_seq_kind = 1;
+    g_test_seq_btn1 = btn;
+    g_test_seq_btn2 = 0;
+    g_test_seq_btn2_down = 0;
+    g_test_seq_start_ms = GetTickCount64();
+    g_test_seq_t1_ms = hold_ms;
+    g_test_seq_t2_ms = hold_ms;
+    test_vpad_set_btn(btn, true);
+}
+
+static void test_vpad_start_combo_timed(int mod_btn, int sec_btn,
+                                        uint64_t press2_ms, uint64_t release_ms) {
+    g_test_chord_phase = 0;
+    g_test_seq_kind = 2;
+    g_test_seq_btn1 = mod_btn;
+    g_test_seq_btn2 = sec_btn;
+    g_test_seq_btn2_down = 0;
+    g_test_seq_start_ms = GetTickCount64();
+    g_test_seq_t1_ms = press2_ms;
+    g_test_seq_t2_ms = release_ms;
+    test_vpad_set_btn(mod_btn, true);
+}
+
 static int consume_test_menu_cmd(void) {
     char cmd_path[MAX_PATH];
     DWORD n = GetEnvironmentVariableA("MHGU_RISEAIM_TEST_CMD", cmd_path, sizeof cmd_path);
@@ -331,6 +385,15 @@ static int consume_test_menu_cmd(void) {
     if (strncmp(buf, "vpad_rt_up", 10) == 0) return 35;
     if (strncmp(buf, "vpad_lstick_up", 14) == 0) return 36;
     if (strncmp(buf, "vpad_lstick_zero", 16) == 0) return 37;
+    if (strncmp(buf, "vpad_lb_tap_80", 14) == 0) return 40;
+    if (strncmp(buf, "vpad_lb_hold_260", 16) == 0) return 41;
+    if (strncmp(buf, "vpad_lb_combo_fast_y", 20) == 0) return 42;
+    if (strncmp(buf, "vpad_lb_combo_fast_a", 20) == 0) return 43;
+    if (strncmp(buf, "vpad_lb_combo_fast_b", 20) == 0) return 44;
+    if (strncmp(buf, "vpad_r3_tap", 11) == 0) return 45;
+    if (strncmp(buf, "vpad_rstick_right", 17) == 0) return 46;
+    if (strncmp(buf, "vpad_rstick_zero", 16) == 0) return 47;
+    if (strncmp(buf, "vpad_b_tap", 10) == 0) return 48;
     return 0;
 }
 
@@ -338,6 +401,7 @@ static int g_pending_menu_test_cmd = 0;
 
 static void pump_bg_test_cmd(void) {
     test_vpad_tick_chord();
+    test_vpad_tick_timed();
     int cmd = consume_test_menu_cmd();
     if (!cmd) return;
     if (cmd == 10) {
@@ -394,6 +458,24 @@ static void pump_bg_test_cmd(void) {
         test_vpad_set_axis(1, -30000);
     } else if (cmd == 37) {
         test_vpad_set_axis(1, 0);
+    } else if (cmd == 40) {
+        test_vpad_start_btn_timed(9, 80ull);
+    } else if (cmd == 41) {
+        test_vpad_start_btn_timed(9, 260ull);
+    } else if (cmd == 42) {
+        test_vpad_start_combo_timed(9, 3, 35ull, 95ull);
+    } else if (cmd == 43) {
+        test_vpad_start_combo_timed(9, 0, 35ull, 95ull);
+    } else if (cmd == 44) {
+        test_vpad_start_combo_timed(9, 1, 35ull, 95ull);
+    } else if (cmd == 45) {
+        test_vpad_start_btn_timed(8, 80ull);
+    } else if (cmd == 46) {
+        test_vpad_set_axis(2, 26000);
+    } else if (cmd == 47) {
+        test_vpad_set_axis(2, 0);
+    } else if (cmd == 48) {
+        test_vpad_start_btn_timed(1, 80ull);
     } else {
         g_pending_menu_test_cmd = cmd;
     }
@@ -814,7 +896,7 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
         pushed_outer = 1;
     }
 
-    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.5 · 手柄自定义键位（接管制 · 仅任务内持重弩生效 · art_delivery=%s）",
+    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.6 · 手柄自定义键位（接管制 · 仅任务内持重弩生效 · art_delivery=%s）",
                     art_st.delivery[0] ? art_st.delivery : "native");
     p_igTextColored(col_ok, "%s", own.taken_ui);
     p_igTextColored(col_title, "%s", own.native_kept_ui);
@@ -868,7 +950,7 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     } else if (cfg.status_msg[0]) {
         p_igTextColored(col_ok, "状态: %s", cfg.status_msg);
     } else {
-        p_igTextColored(col_ok, "状态: 已就绪 (v1.1.5 崛起重弩手感 · 局外与聊天不接管)");
+        p_igTextColored(col_ok, "状态: 已就绪 (v1.1.6 崛起重弩手感 · 局外与聊天不接管)");
     }
 
     PadImVec2 tbl_sz = {0.0f, 0.0f};
@@ -1148,9 +1230,9 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
         float sc = current_ui_scale_ex(NULL, NULL, NULL, NULL);
         bool open = true;
         if (p_igCollapsingHeader) {
-            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.5)", IMGUI_TREENODE_DEFAULT_OPEN);
+            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.6)", IMGUI_TREENODE_DEFAULT_OPEN);
         } else {
-            p_igText("Rise Aim v1.1.5 - 重弩手柄键位设置");
+            p_igText("Rise Aim v1.1.6 - 重弩手柄键位设置");
         }
         if (open) {
             PadImVec2 bsz = {200.0f * sc, 0.0f};
@@ -1195,7 +1277,7 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
 static int hooked_forge_plugin_titles(const char **out, int max) {
     int n = g_fpt_tramp ? g_fpt_tramp(out, max) : 0;
     if (InterlockedCompareExchange(&g_menu_enabled, 0, 0) && out && n >= 0 && n < max) {
-        out[n++] = "riseaim - 崛起重弩手感 v1.1.5  (手柄设置 → 左侧 Plugin UI)";
+        out[n++] = "riseaim - 崛起重弩手感 v1.1.6  (手柄设置 → 左侧 Plugin UI)";
     }
     return n;
 }

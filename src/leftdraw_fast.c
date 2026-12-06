@@ -144,6 +144,7 @@ static int g_art_synth_slot = -1;
 static uint64_t g_art_synth_until;
 static uint64_t g_art_synth_bits;
 static int g_art_unequipped_logged;
+static FuncTapState g_func_tap_state;
 static RiseGateDiag g_gate_diag;
 static RiseArtStatus g_art_status;
 
@@ -560,7 +561,8 @@ static void eval_pad_actions(const ActHookHost *host, const PadConfig *cfg,
                              uint32_t *out_act_mask,
                              PadButton out_act_btn[PAD_ACT_COUNT],
                              PadButton out_act_mod[PAD_ACT_COUNT],
-                             uint64_t *out_strip_t0) {
+                             uint64_t *out_strip_t0,
+                             uint32_t *out_chord_used_btns) {
     uint32_t act_mask = 0u;
     uint32_t chord_used_btns = 0u;
     uint64_t strip_t0 = 0ull;
@@ -645,6 +647,60 @@ static void eval_pad_actions(const ActHookHost *host, const PadConfig *cfg,
     if (io_latched_btns) *io_latched_btns = latched;
     if (out_act_mask) *out_act_mask = act_mask;
     if (out_strip_t0) *out_strip_t0 = strip_t0;
+    if (out_chord_used_btns) *out_chord_used_btns = chord_used_btns;
+}
+
+int leftdraw_func_tap_step(FuncTapState *st,
+                           int allow_hunt_pad,
+                           int tap_threshold_ms,
+                           uint64_t now_ms,
+                           uint64_t frame,
+                           uint32_t raw_btn_mask,
+                           uint32_t cap_edges,
+                           uint32_t chord_used_btns,
+                           const void *pad_cfg) {
+    if (!st) return 0;
+    const PadConfig *cfg = (const PadConfig *)pad_cfg;
+    if (!allow_hunt_pad || !cfg || !cfg->enabled || tap_threshold_ms <= 0) {
+        memset(st, 0, sizeof *st);
+        return 0;
+    }
+
+    if (st->armed) {
+        uint32_t fb_bit = (st->btn > PAD_BTN_NONE && st->btn < PAD_BTN_PHYS_COUNT)
+                              ? (1u << st->btn) : 0u;
+        uint64_t held_ms = (now_ms >= st->press_ms) ? (now_ms - st->press_ms) : 0ull;
+        if (!fb_bit ||
+            held_ms > (uint64_t)tap_threshold_ms ||
+            (chord_used_btns & fb_bit) != 0u ||
+            (cap_edges & ~fb_bit) != 0u) {
+            st->armed = 0;
+            st->btn = 0;
+            return 0;
+        }
+        if ((raw_btn_mask & fb_bit) == 0u) {
+            st->armed = 0;
+            st->pulse_until_frame = frame + 2ull;
+            return 1;
+        }
+        return 0;
+    }
+
+    for (int s = 0; s < 2; s++) {
+        PadButton fb = cfg->keys[PAD_ACT_FUNC][s];
+        if (fb > PAD_BTN_NONE && fb < PAD_BTN_PHYS_COUNT) {
+            uint32_t fb_bit = 1u << fb;
+            if ((cap_edges & fb_bit) != 0u &&
+                (chord_used_btns & fb_bit) == 0u &&
+                (cap_edges & ~fb_bit) == 0u) {
+                st->armed = 1;
+                st->btn = (int)fb;
+                st->press_ms = now_ms;
+                break;
+            }
+        }
+    }
+    return 0;
 }
 
 uint64_t leftdraw_fast_eval_crouch_step_for_test(int ui_blocked, int drawn,
@@ -666,7 +722,7 @@ uint64_t leftdraw_fast_eval_crouch_step_for_test(int ui_blocked, int drawn,
     PadButton act_mod[PAD_ACT_COUNT];
     uint64_t strip_t0 = 0ull;
     eval_pad_actions(NULL, cfg, raw_btn_mask, drawn ? 1 : 0, &latched,
-                     &act_mask, act_btn, act_mod, &strip_t0);
+                     &act_mask, act_btn, act_mod, &strip_t0, NULL);
     if (out_act_mask) *out_act_mask = act_mask;
 
     if (io_hold_hbg) *io_hold_hbg &= ~strip_t0;
@@ -716,7 +772,7 @@ uint64_t leftdraw_fast_eval_rb_aim_step_for_test(int in_field_hbg, int ui_blocke
     PadButton act_mod[PAD_ACT_COUNT];
     uint64_t strip_t0 = 0ull;
     eval_pad_actions(&fake_host, cfg, raw_btn_mask, drawn ? 1 : 0, &latched,
-                     &act_mask, act_btn, act_mod, &strip_t0);
+                     &act_mask, act_btn, act_mod, &strip_t0, NULL);
     (void)prev_act_mask;
 
     PadButton native_r_btn = dash_zr ? PAD_BTN_RT : PAD_BTN_RB;
@@ -779,6 +835,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         g_crouch_pulse_mode = 0;
         g_sneak_pulse_until = 0;
         g_art_synth_until = 0;
+        memset(&g_func_tap_state, 0, sizeof g_func_tap_state);
         return;
     }
 
@@ -792,6 +849,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         g_crouch_pulse_mode = 0;
         g_sneak_pulse_until = 0;
         g_art_synth_until = 0;
+        memset(&g_func_tap_state, 0, sizeof g_func_tap_state);
         return;
     }
 
@@ -903,6 +961,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         g_crouch_pulse_mode = 0;
         g_sneak_pulse_until = 0;
         g_art_synth_until = 0;
+        memset(&g_func_tap_state, 0, sizeof g_func_tap_state);
         return;
     }
 
@@ -916,7 +975,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
             uint64_t obs_strip = 0ull;
             uint32_t obs_latch = 0u;
             eval_pad_actions(host, &cfg, raw_btn_mask, cur_drawn, &obs_latch,
-                             &obs_mask, obs_btn, obs_mod, &obs_strip);
+                             &obs_mask, obs_btn, obs_mod, &obs_strip, NULL);
             uint32_t obs_rising = obs_mask & ~g_prev_obs_act_mask;
             g_prev_obs_act_mask = obs_mask;
             for (int a = PAD_ACT_AMMO_UP; a <= PAD_ACT_ART3; a++) {
@@ -981,6 +1040,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         g_art_synth_until = 0;
         g_sneak_inited = 0;
         g_lock_inited = 0;
+        memset(&g_func_tap_state, 0, sizeof g_func_tap_state);
         return;
     }
 
@@ -1014,9 +1074,10 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
     PadButton act_btn[PAD_ACT_COUNT];
     PadButton act_mod[PAD_ACT_COUNT];
     uint64_t strip_t0 = 0;
+    uint32_t chord_used_btns = 0;
 
     eval_pad_actions(host, &cfg, raw_btn_mask, cur_drawn, &g_chord_latched_btns,
-                     &act_mask, act_btn, act_mod, &strip_t0);
+                     &act_mask, act_btn, act_mod, &strip_t0, &chord_used_btns);
     g_prev_obs_act_mask = act_mask;
 
     uint32_t act_rising = act_mask & ~g_prev_pad_act_mask;
@@ -1052,6 +1113,36 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
     int split = p_act_split ? (p_act_split() ? 1 : 0) : 1;
     uint64_t added = 0;
     uint64_t tick = GetTickCount64();
+
+    /* 0. FUNC (default LB) short tap <= pad_func_tap_ms -> native L camera reset / monster snap */
+    {
+        int prev_armed = g_func_tap_state.armed;
+        int prev_btn = g_func_tap_state.btn;
+        uint64_t prev_press_ms = g_func_tap_state.press_ms;
+        int tap_fired = leftdraw_func_tap_step(&g_func_tap_state, 1, cfg.func_tap_ms,
+                                               tick, frame, raw_btn_mask, cap_edges,
+                                               chord_used_btns, &cfg);
+        if (tap_fired) {
+            uint64_t held_ms = (tick >= prev_press_ms) ? (tick - prev_press_ms) : 0ull;
+            char bstr[32];
+            format_pad_btn_pair((PadButton)prev_btn, PAD_BTN_NONE, bstr, sizeof bstr);
+            riseaim_log("[riseaim/pad] action=func_tap_l btn=%s held_ms=%llu thr_ms=%d bit=%s frame=%llu\n",
+                        bstr, (unsigned long long)held_ms, cfg.func_tap_ms,
+                        (host && host->dash_zr) ? "FIELD_ZL" : "FIELD_L",
+                        (unsigned long long)frame);
+        } else if (prev_armed && !g_func_tap_state.armed) {
+            uint64_t held_ms = (tick >= prev_press_ms) ? (tick - prev_press_ms) : 0ull;
+            const char *why = (held_ms > (uint64_t)cfg.func_tap_ms) ? "hold_timeout" : "combo";
+            char bstr[32];
+            format_pad_btn_pair((PadButton)prev_btn, PAD_BTN_NONE, bstr, sizeof bstr);
+            riseaim_log("[riseaim/pad] func_tap_cancel reason=%s btn=%s held_ms=%llu thr_ms=%d frame=%llu\n",
+                        why, bstr, (unsigned long long)held_ms, cfg.func_tap_ms,
+                        (unsigned long long)frame);
+        }
+        if (frame < g_func_tap_state.pulse_until_frame) {
+            added |= (host && host->dash_zr) ? ACT_BIT(ACTHOOK_FIELD_ZL) : ACT_BIT(ACTHOOK_FIELD_L);
+        }
+    }
 
     if (((!aim_on_rb && ((cap_edges >> PAD_BTN_RB) & 1u)) ||
          (!aim_on_native_r && ((cap_edges >> native_r_btn) & 1u))) &&
@@ -1813,6 +1904,7 @@ void leftdraw_fast_start(int enabled) {
     g_art_synth_until = 0;
     g_art_synth_bits = 0ull;
     g_art_unequipped_logged = 0;
+    memset(&g_func_tap_state, 0, sizeof g_func_tap_state);
     g_pad_last_shoot_log_ms = 0;
     g_pad_last_aim_log_ms = 0;
     g_pad_last_run_log_ms = 0;

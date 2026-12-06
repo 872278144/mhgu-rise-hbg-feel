@@ -41,6 +41,23 @@ uint64_t leftdraw_fast_eval_rb_aim_step_for_test(int in_field_hbg, int ui_blocke
                                                  uint64_t *io_pulse_hbg,
                                                  int *out_native_r_stripped);
 
+typedef struct FuncTapState {
+    int armed;
+    int btn;
+    uint64_t press_ms;
+    uint64_t pulse_until_frame;
+} FuncTapState;
+
+int leftdraw_func_tap_step(FuncTapState *st,
+                           int allow_hunt_pad,
+                           int tap_threshold_ms,
+                           uint64_t now_ms,
+                           uint64_t frame,
+                           uint32_t raw_btn_mask,
+                           uint32_t cap_edges,
+                           uint32_t chord_used_btns,
+                           const void *pad_cfg);
+
 void leftdraw_fast_start(int enabled);
 void leftdraw_fast_stop(void);
 void leftdraw_fast_on_sdl_attack_a(int is_down);

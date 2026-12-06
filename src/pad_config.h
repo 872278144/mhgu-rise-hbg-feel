@@ -11,6 +11,10 @@
 #define PAD_DEFAULT_AIM_SENS    1.00f
 #define PAD_DEFAULT_CROUCH_SENS 1.00f
 
+#define PAD_FUNC_TAP_MS_MIN     0
+#define PAD_FUNC_TAP_MS_MAX     1000
+#define PAD_FUNC_TAP_MS_DEFAULT 180
+
 typedef enum PadSensKind {
     PAD_SENS_CAM = 0,
     PAD_SENS_AIM = 1,
@@ -94,6 +98,7 @@ typedef struct PadConfig {
     float cam_sens;    /* pad_cam_sens: 0.50 ~ 2.00 (normal right-stick camera) */
     float aim_sens;    /* pad_aim_sens: 0.50 ~ 2.00 (LT aimed right-stick) */
     float crouch_sens; /* pad_crouch_sens: 0.50 ~ 2.00 (crouch-fire right-stick) */
+    int func_tap_ms;   /* pad_func_tap_ms: <=ms tap on FUNC triggers native L camera reset (default 180, 0=off) */
     int migrated_from_legacy;
     int has_error;
     int has_conflict;

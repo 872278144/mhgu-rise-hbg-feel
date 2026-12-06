@@ -897,6 +897,7 @@ void pad_config_defaults(PadConfig *cfg) {
     cfg->cam_sens = PAD_DEFAULT_CAM_SENS;
     cfg->aim_sens = PAD_DEFAULT_AIM_SENS;
     cfg->crouch_sens = PAD_DEFAULT_CROUCH_SENS;
+    cfg->func_tap_ms = PAD_FUNC_TAP_MS_DEFAULT;
     for (int a = 0; a < PAD_ACT_COUNT; a++) {
         cfg->keys[a][0] = k_actions[a].def1;
         cfg->combo[a][0] = k_actions[a].def_mod1;
@@ -1024,6 +1025,17 @@ static int parse_slot_token(const char *tok, PadButton *out_btn, PadButton *out_
     return 1;
 }
 
+static int parse_func_tap_ms(const char *val, int *out_ms) {
+    if (!val || !val[0] || !out_ms) return 0;
+    char *endp = NULL;
+    long v = strtol(val, &endp, 10);
+    if (endp == val || *trim_s(endp) != '\0') return 0;
+    if (v < PAD_FUNC_TAP_MS_MIN) v = PAD_FUNC_TAP_MS_MIN;
+    if (v > PAD_FUNC_TAP_MS_MAX) v = PAD_FUNC_TAP_MS_MAX;
+    *out_ms = (int)v;
+    return 1;
+}
+
 int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
                           PadConfig *out) {
     PadConfig parsed;
@@ -1046,6 +1058,7 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
         char *copy = _strdup(ini_text);
         if (copy) {
             int in_gamepad = 0;
+            int in_riseaim = 0;
             char *ctx = NULL;
             for (char *line = strtok_s(copy, "\r\n", &ctx);
                  line != NULL;
@@ -1059,11 +1072,12 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
                         char sec[64];
                         norm_tok(s + 1, sec, sizeof sec);
                         in_gamepad = (strcmp(sec, "gamepad") == 0);
+                        in_riseaim = (strcmp(sec, "riseaim") == 0);
                         if (in_gamepad) saw_gamepad_sec = 1;
                     }
                     continue;
                 }
-                if (!in_gamepad) continue;
+                if (!in_gamepad && !in_riseaim) continue;
 
                 char *eq = strchr(s, '=');
                 if (!eq) continue;
@@ -1078,6 +1092,24 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
 
                 char knorm[64];
                 norm_tok(key, knorm, sizeof knorm);
+                if (strcmp(knorm, "padfunctapms") == 0 ||
+                    strcmp(knorm, "functapms") == 0 ||
+                    strcmp(knorm, "lbtapms") == 0) {
+                    int ms = PAD_FUNC_TAP_MS_DEFAULT;
+                    if (parse_func_tap_ms(val, &ms)) {
+                        parsed.func_tap_ms = ms;
+                    } else {
+                        riseaim_log("[riseaim/pad] ERROR invalid %s '%s' -> keeping default %d\n",
+                                    key, val, PAD_FUNC_TAP_MS_DEFAULT);
+                        parsed.func_tap_ms = PAD_FUNC_TAP_MS_DEFAULT;
+                        parsed.has_error = 1;
+                        parsed.status_is_err = 1;
+                        snprintf(parsed.status_msg, sizeof parsed.status_msg,
+                                 "Invalid %s: %s", key, val);
+                    }
+                    continue;
+                }
+                if (!in_gamepad) continue;
                 if (strcmp(knorm, "iniversion") == 0) {
                     parsed.ini_version = atoi(val);
                     continue;
@@ -1258,6 +1290,7 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
         float keep_cam = parsed.cam_sens;
         float keep_aim = parsed.aim_sens;
         float keep_crouch = parsed.crouch_sens;
+        int keep_tap_ms = parsed.func_tap_ms;
         pad_config_defaults(&parsed);
         parsed.enabled = keep_en;
         parsed.layout_mode = keep_layout;
@@ -1267,6 +1300,7 @@ int pad_config_parse_text(const char *ini_text, const PadConfig *fallback,
         parsed.cam_sens = keep_cam;
         parsed.aim_sens = keep_aim;
         parsed.crouch_sens = keep_crouch;
+        parsed.func_tap_ms = keep_tap_ms;
         parsed.ini_version = PAD_INI_VERSION;
         parsed.migrated_from_legacy = 1;
         snprintf(parsed.status_msg, sizeof parsed.status_msg,
@@ -1325,9 +1359,12 @@ size_t pad_config_format_section(const PadConfig *cfg, char *buf, size_t sz) {
         float cs = cfg ? pad_sens_clamp(cfg->cam_sens) : PAD_DEFAULT_CAM_SENS;
         float as = cfg ? pad_sens_clamp(cfg->aim_sens) : PAD_DEFAULT_AIM_SENS;
         float crs = cfg ? pad_sens_clamp(cfg->crouch_sens) : PAD_DEFAULT_CROUCH_SENS;
+        int tap_ms = cfg ? cfg->func_tap_ms : PAD_FUNC_TAP_MS_DEFAULT;
+        if (tap_ms < PAD_FUNC_TAP_MS_MIN) tap_ms = PAD_FUNC_TAP_MS_MIN;
+        if (tap_ms > PAD_FUNC_TAP_MS_MAX) tap_ms = PAD_FUNC_TAP_MS_MAX;
         w = snprintf(buf + pos, sz - pos,
-                     "pad_cam_sens=%.2f\npad_aim_sens=%.2f\npad_crouch_sens=%.2f\n",
-                     (double)cs, (double)as, (double)crs);
+                     "pad_cam_sens=%.2f\npad_aim_sens=%.2f\npad_crouch_sens=%.2f\npad_func_tap_ms=%d\n",
+                     (double)cs, (double)as, (double)crs, tap_ms);
         if (w > 0) pos += (size_t)w;
     }
     if (cfg && cfg->has_menu_pos && pos + 1 < sz) {
@@ -2210,7 +2247,7 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     fprintf(f, "=== Rise Aim (崛起重弩手感 Mod) Diagnostics ===\n");
-    fprintf(f, "version: v1.1.5\n");
+    fprintf(f, "version: v1.1.6\n");
     fprintf(f, "timestamp: %04u-%02u-%02u %02u:%02u:%02u\n",
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     fprintf(f, "port_version: %s (known=%d accepted=%d)\n",
@@ -2266,6 +2303,9 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
         fprintf(f, "pad_cam_sens=%.2f pad_aim_sens=%.2f pad_crouch_sens=%.2f active=%s(%.2f)\n",
                 (double)cfg_snap.cam_sens, (double)cfg_snap.aim_sens,
                 (double)cfg_snap.crouch_sens, mname, (double)sens_snap.value);
+        fprintf(f, "pad_func_tap_ms=%d (%s)\n",
+                cfg_snap.func_tap_ms,
+                cfg_snap.func_tap_ms > 0 ? "native_L_on_tap" : "disabled");
     }
 
     fprintf(f, "\n[Hunter Art Delivery & Equipped Status]\n");

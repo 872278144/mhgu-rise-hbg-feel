@@ -39,9 +39,14 @@ extern void riseaim_log(const char *fmt, ...);
 #define PL_AMMO_CUR2     0x2B83u
 #define PL_AMMO_MAX      0x2B84u
 #define PL_AMMO_MAX2     0x2B85u
+#define PL_ITEM_SLOT     0x3298u
 #define PL_BAR_MODE      0x329Au
 #define PL_STATE_FLAGS   0x2770u
+#define STATE_ITEM_BAR_OPEN     0x00000001u
 #define STATE_SIEGE_AMMO_SELECT 0x00100000u
+#define PREVIEW_HOLD_MS         550ull
+#define PREVIEW_TEXT_BASE       0x00200000u
+#define PREVIEW_TEXT_SIZE       0x013F1DECu
 
 #define FN_BG_AMMO_CAP   0x002E1108u
 #define FN_BG_AMMO_ENTRY 0x002E19B8u
@@ -119,6 +124,22 @@ static volatile LONG g_ammo_add_hook_installed;
 static volatile LONG g_pl_init_hook_installed;
 static volatile LONG g_art_hook_installed;
 static volatile LONG g_art_hook_mismatch_logged;
+static volatile LONG g_preview_syms_state; /* 0=pending, 1=ok, -1=failed */
+static uint32_t g_fn_item_bar;
+static uint32_t g_fn_ui_se;
+static uint32_t g_fn_hud_item_expand;
+static uint32_t g_fn_hud_item_compact;
+static uint32_t g_fn_hud_ammo_expand;
+static uint32_t g_fn_hud_ammo_compact;
+static volatile LONG g_item_bar_hook_installed;
+static volatile LONG g_hud_item_exp_installed;
+static volatile LONG g_hud_item_cmp_installed;
+static volatile LONG g_hud_ammo_exp_installed;
+static volatile LONG g_hud_ammo_cmp_installed;
+static volatile LONG64 g_ammo_preview_until_ms;
+static volatile LONG64 g_item_preview_until_ms;
+static volatile LONG g_ammo_se_pending;
+static volatile LONG g_item_se_pending;
 static volatile LONG g_pad_art_req;
 static volatile LONG g_ammo_reset_req = 1;
 static volatile LONG g_sdl_ctrl_key;
@@ -542,6 +563,213 @@ static void ammo_bar_hook(CpuPrefix *c) {
     }
     call_guest4(c, FN_AMMO_SYNC, pl, 0u, 0u, 0u);
     G_ST32(pl + PL_ITEM_FLAGS, G_LD32(pl + PL_ITEM_FLAGS) | (dir > 0 ? 0x10u : 0x08u));
+
+    if ((uint8_t)new_slot != cur && hunt_hbg_pad_ready() &&
+        (G_LD32(pl + PL_STATE_FLAGS) & STATE_SIEGE_AMMO_SELECT) == 0u) {
+        InterlockedExchange64(&g_ammo_preview_until_ms, (LONG64)(GetTickCount64() + PREVIEW_HOLD_MS));
+        InterlockedExchange(&g_ammo_se_pending, 1);
+    }
+}
+
+/* ---- Ticket 92 Part B: Native Item/Ammo Switch Preview Bubble + Sound Effect ---- */
+static void preview_clear_state(void) {
+    InterlockedExchange64(&g_ammo_preview_until_ms, 0);
+    InterlockedExchange64(&g_item_preview_until_ms, 0);
+    InterlockedExchange(&g_ammo_se_pending, 0);
+    InterlockedExchange(&g_item_se_pending, 0);
+}
+
+static int resolve_preview_syms_once(void) {
+    LONG st = InterlockedCompareExchange(&g_preview_syms_state, 0, 0);
+    if (st != 0) return (int)st;
+
+    if (!guest_readable_rw(PREVIEW_TEXT_BASE, 64)) return 0;
+
+    static const struct {
+        const char *name;
+        uint32_t fallback_va;
+        uint32_t words[6];
+        uint32_t *dst;
+    } k_specs[6] = {
+        { "FN_ITEM_BAR",         0x004F7F38u, { 0xe92d4830u, 0xe1a04000u, 0xebfe0f62u, 0xe3500001u, 0x1a000069u, 0xe1a00004u }, &g_fn_item_bar },
+        { "FN_UI_SE",            0x0074F260u, { 0xe3500006u, 0x812fff1eu, 0xe1a00100u, 0xe28f2004u, 0xe7900002u, 0xe080f002u }, &g_fn_ui_se },
+        { "FN_HUD_ITEM_EXPAND",  0x00762E2Cu, { 0xe92d4830u, 0xe1a04000u, 0xeb002da7u, 0xe3a00000u, 0xe3a05000u, 0xeb040d4eu }, &g_fn_hud_item_expand },
+        { "FN_HUD_ITEM_COMPACT", 0x00850D20u, { 0xe92d4ff0u, 0xe24dd024u, 0xe1a04000u, 0xe59f043cu, 0xe79f0000u, 0xe5900000u }, &g_fn_hud_item_compact },
+        { "FN_HUD_AMMO_EXPAND",  0x008281E4u, { 0xe92d4070u, 0xe1a04000u, 0xebfd18b9u, 0xe1a00004u, 0xeb00001du, 0xe1a00004u }, &g_fn_hud_ammo_expand },
+        { "FN_HUD_AMMO_COMPACT", 0x00853DF0u, { 0xe92d48f0u, 0xe24dd008u, 0xe1a04000u, 0xe59f0214u, 0xe79f0000u, 0xe5900000u }, &g_fn_hud_ammo_compact },
+    };
+
+    const uint32_t *w = (const uint32_t *)G2H_PTR(PREVIEW_TEXT_BASE);
+    const uint32_t nwords = PREVIEW_TEXT_SIZE / 4u;
+    uint32_t cands[6] = {0, 0, 0, 0, 0, 0};
+    uint32_t first_va[6] = {0, 0, 0, 0, 0, 0};
+
+    for (uint32_t i = 0; i + 6u <= nwords; i++) {
+        uint32_t cur = w[i];
+        if (cur != 0xe92d4830u && cur != 0xe3500006u &&
+            cur != 0xe92d4ff0u && cur != 0xe92d4070u &&
+            cur != 0xe92d48f0u) {
+            continue;
+        }
+        for (int s = 0; s < 6; s++) {
+            if (cur != k_specs[s].words[0]) continue;
+            int ok = 1;
+            for (int k = 1; k < 6; k++) {
+                if (w[i + (uint32_t)k] != k_specs[s].words[k]) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) {
+                if (cands[s] == 0u) first_va[s] = PREVIEW_TEXT_BASE + i * 4u;
+                cands[s]++;
+            }
+        }
+    }
+
+    unsigned sig_ok = 0u;
+    unsigned all_ok = 0u;
+    bool known = sym_port_is_known();
+    for (int s = 0; s < 6; s++) {
+        if (cands[s] == 1u) {
+            *(k_specs[s].dst) = first_va[s];
+            sig_ok++;
+            all_ok++;
+        } else if (known) {
+            *(k_specs[s].dst) = k_specs[s].fallback_va;
+            all_ok++;
+        } else {
+            *(k_specs[s].dst) = 0u;
+            riseaim_log("[riseaim/preview] FAIL sym=%s candidates=%u\n",
+                        k_specs[s].name, (unsigned)cands[s]);
+        }
+    }
+
+    int ok = (all_ok == 6u) ? 1 : -1;
+    InterlockedExchange(&g_preview_syms_state, ok);
+    riseaim_log("[riseaim/preview] hud_syms ok=%d sig=%u/6 item_bar=0x%08x ui_se=0x%08x item_exp=0x%08x item_cmp=0x%08x ammo_exp=0x%08x ammo_cmp=0x%08x\n",
+                ok > 0 ? 1 : 0, sig_ok,
+                g_fn_item_bar, g_fn_ui_se,
+                g_fn_hud_item_expand, g_fn_hud_item_compact,
+                g_fn_hud_ammo_expand, g_fn_hud_ammo_compact);
+    return ok;
+}
+
+static void item_bar_outer_hook(CpuPrefix *c) {
+    uint32_t pl = c->r[0];
+    int valid_pl = sane_guest(pl);
+    uint32_t orig_st = valid_pl ? G_LD32(pl + PL_STATE_FLAGS) : 0u;
+    uint32_t pre_iflags = valid_pl ? G_LD32(pl + PL_ITEM_FLAGS) : 0u;
+    uint16_t pre_slot = valid_pl ? G_LD16(pl + PL_ITEM_SLOT) : 0u;
+
+    p_fnhook_call_next(c, g_fn_item_bar);
+
+    if (!valid_pl || pl != read_local_player()) return;
+    if (!hunt_hbg_pad_ready()) return;
+    if ((orig_st & (STATE_ITEM_BAR_OPEN | STATE_SIEGE_AMMO_SELECT)) != 0u) return;
+
+    uint32_t post_iflags = G_LD32(pl + PL_ITEM_FLAGS);
+    uint16_t post_slot = G_LD16(pl + PL_ITEM_SLOT);
+    if ((((post_iflags & ~pre_iflags) & 0x06u) != 0u) || (post_slot != pre_slot)) {
+        InterlockedExchange64(&g_item_preview_until_ms, (LONG64)(GetTickCount64() + PREVIEW_HOLD_MS));
+        InterlockedExchange(&g_item_se_pending, 1);
+    }
+}
+
+static uint32_t preview_begin_hud_scope(volatile LONG64 *until_ms_ptr, uint32_t *out_orig_st) {
+    if (!hunt_hbg_pad_ready()) {
+        preview_clear_state();
+        return 0u;
+    }
+    uint64_t until_ms = (uint64_t)InterlockedCompareExchange64(until_ms_ptr, 0, 0);
+    if (!until_ms) return 0u;
+    uint64_t now_ms = GetTickCount64();
+    if (now_ms >= until_ms) {
+        InterlockedCompareExchange64(until_ms_ptr, 0, (LONG64)until_ms);
+        return 0u;
+    }
+    uint32_t pl = read_local_player();
+    if (!pl) return 0u;
+    uint32_t orig_st = G_LD32(pl + PL_STATE_FLAGS);
+    if ((orig_st & (STATE_ITEM_BAR_OPEN | STATE_SIEGE_AMMO_SELECT)) != 0u) {
+        return 0u;
+    }
+    *out_orig_st = orig_st;
+    G_ST32(pl + PL_STATE_FLAGS, orig_st | STATE_ITEM_BAR_OPEN);
+    return pl;
+}
+
+static void preview_end_hud_scope(uint32_t pl, uint32_t orig_st) {
+    uint32_t cur_st = G_LD32(pl + PL_STATE_FLAGS);
+    G_ST32(pl + PL_STATE_FLAGS, (cur_st & ~STATE_ITEM_BAR_OPEN) | (orig_st & STATE_ITEM_BAR_OPEN));
+}
+
+static void hud_ammo_expand_hook(CpuPrefix *c) {
+    uint32_t widget = c->r[0];
+    uint32_t orig_st = 0u;
+    uint32_t pl = preview_begin_hud_scope(&g_ammo_preview_until_ms, &orig_st);
+    if (!pl) {
+        InterlockedExchange(&g_ammo_se_pending, 0);
+        p_fnhook_call_next(c, g_fn_hud_ammo_expand);
+        return;
+    }
+
+    uint32_t state_before = sane_guest(widget) ? G_LD32(widget + 0x50u) : 0u;
+    p_fnhook_call_next(c, g_fn_hud_ammo_expand);
+    preview_end_hud_scope(pl, orig_st);
+    uint32_t state_after = sane_guest(widget) ? G_LD32(widget + 0x50u) : 0u;
+
+    if (InterlockedExchange(&g_ammo_se_pending, 0) != 0) {
+        const char *se_src = "native_ui_se_7";
+        if (state_before != 2u && g_fn_ui_se != 0u) {
+            call_guest4(c, g_fn_ui_se, 0u, 7u, 0u, 0u);
+            se_src = "mod_ui_se_7";
+        }
+        riseaim_log("[riseaim/preview] kind=ammo widget=0x%08x state=%u->%u se=0x07(%s) hold_ms=%llu\n",
+                    widget, (unsigned)state_before, (unsigned)state_after,
+                    se_src, (unsigned long long)PREVIEW_HOLD_MS);
+    }
+}
+
+static void hud_ammo_compact_hook(CpuPrefix *c) {
+    uint32_t orig_st = 0u;
+    uint32_t pl = preview_begin_hud_scope(&g_ammo_preview_until_ms, &orig_st);
+    p_fnhook_call_next(c, g_fn_hud_ammo_compact);
+    if (pl) preview_end_hud_scope(pl, orig_st);
+}
+
+static void hud_item_expand_hook(CpuPrefix *c) {
+    uint32_t widget = c->r[0];
+    uint32_t orig_st = 0u;
+    uint32_t pl = preview_begin_hud_scope(&g_item_preview_until_ms, &orig_st);
+    if (!pl) {
+        InterlockedExchange(&g_item_se_pending, 0);
+        p_fnhook_call_next(c, g_fn_hud_item_expand);
+        return;
+    }
+
+    uint32_t state_before = sane_guest(widget) ? G_LD32(widget + 0x4Cu) : 0u;
+    p_fnhook_call_next(c, g_fn_hud_item_expand);
+    preview_end_hud_scope(pl, orig_st);
+    uint32_t state_after = sane_guest(widget) ? G_LD32(widget + 0x4Cu) : 0u;
+
+    if (InterlockedExchange(&g_item_se_pending, 0) != 0) {
+        const char *se_src = "native_ui_se_7";
+        if (state_before != 2u && g_fn_ui_se != 0u) {
+            call_guest4(c, g_fn_ui_se, 0u, 7u, 0u, 0u);
+            se_src = "mod_ui_se_7";
+        }
+        riseaim_log("[riseaim/preview] kind=item widget=0x%08x state=%u->%u se=0x07(%s) hold_ms=%llu\n",
+                    widget, (unsigned)state_before, (unsigned)state_after,
+                    se_src, (unsigned long long)PREVIEW_HOLD_MS);
+    }
+}
+
+static void hud_item_compact_hook(CpuPrefix *c) {
+    uint32_t orig_st = 0u;
+    uint32_t pl = preview_begin_hud_scope(&g_item_preview_until_ms, &orig_st);
+    p_fnhook_call_next(c, g_fn_hud_item_compact);
+    if (pl) preview_end_hud_scope(pl, orig_st);
 }
 
 /* ---- R11 wheel routing + 120ms debounce ---- */
@@ -976,6 +1204,28 @@ static void try_install_ammo_hook(void) {
                         FN_ART_HOOK, w_art);
         }
     }
+    if (resolve_preview_syms_once() > 0) {
+        if (!g_item_bar_hook_installed &&
+            try_install_one_hle(g_fn_item_bar, "riseaim:item_bar", item_bar_outer_hook, &g_item_bar_hook_installed)) {
+            riseaim_log("[riseaim/preview] item_bar hook installed=1 fn=0x%08x\n", g_fn_item_bar);
+        }
+        if (!g_hud_item_exp_installed &&
+            try_install_one_hle(g_fn_hud_item_expand, "riseaim:hud_item_exp", hud_item_expand_hook, &g_hud_item_exp_installed)) {
+            riseaim_log("[riseaim/preview] hud_item_exp hook installed=1 fn=0x%08x\n", g_fn_hud_item_expand);
+        }
+        if (!g_hud_item_cmp_installed &&
+            try_install_one_hle(g_fn_hud_item_compact, "riseaim:hud_item_cmp", hud_item_compact_hook, &g_hud_item_cmp_installed)) {
+            riseaim_log("[riseaim/preview] hud_item_cmp hook installed=1 fn=0x%08x\n", g_fn_hud_item_compact);
+        }
+        if (!g_hud_ammo_exp_installed &&
+            try_install_one_hle(g_fn_hud_ammo_expand, "riseaim:hud_ammo_exp", hud_ammo_expand_hook, &g_hud_ammo_exp_installed)) {
+            riseaim_log("[riseaim/preview] hud_ammo_exp hook installed=1 fn=0x%08x\n", g_fn_hud_ammo_expand);
+        }
+        if (!g_hud_ammo_cmp_installed &&
+            try_install_one_hle(g_fn_hud_ammo_compact, "riseaim:hud_ammo_cmp", hud_ammo_compact_hook, &g_hud_ammo_cmp_installed)) {
+            riseaim_log("[riseaim/preview] hud_ammo_cmp hook installed=1 fn=0x%08x\n", g_fn_hud_ammo_compact);
+        }
+    }
 }
 
 /* ---- Watcher thread: ini mtime reload + guest ammo hook + R10 polling/retry ---- */
@@ -1023,7 +1273,11 @@ static DWORD WINAPI reload_wheel_watcher(LPVOID unused) {
 
         if (!g_ammo_hook_installed || !g_ammo_sync_hook_installed ||
             !g_ammo_add_hook_installed || !g_pl_init_hook_installed ||
-            !g_art_hook_installed) {
+            !g_art_hook_installed ||
+            (InterlockedCompareExchange(&g_preview_syms_state, 0, 0) >= 0 &&
+             (!g_item_bar_hook_installed || !g_hud_item_exp_installed ||
+              !g_hud_item_cmp_installed || !g_hud_ammo_exp_installed ||
+              !g_hud_ammo_cmp_installed))) {
             try_install_ammo_hook();
         }
 
@@ -1033,6 +1287,7 @@ static DWORD WINAPI reload_wheel_watcher(LPVOID unused) {
                              p_input_view_weapon && p_input_view_weapon() == 4);
         if (prev_field_hbg && !now_field_hbg) {
             InterlockedExchange(&g_ammo_reset_req, 1);
+            preview_clear_state();
         }
         prev_field_hbg = now_field_hbg;
         uint16_t act_st = pl ? G_LD16(pl + PL_ACT_ST) : 0;
@@ -1134,6 +1389,7 @@ void reload_wheel_stop(void) {
     InterlockedExchange(&g_enabled, 0);
     InterlockedExchange(&g_stop, 1);
     InterlockedExchange(&g_pad_art_req, 0);
+    preview_clear_state();
     if (g_thread) {
         WaitForSingleObject(g_thread, 1500);
         CloseHandle(g_thread);
@@ -1141,6 +1397,16 @@ void reload_wheel_stop(void) {
     }
     if (p_fnhook_set_outer) {
         if (InterlockedExchange(&g_art_hook_installed, 0)) p_fnhook_set_outer(FN_ART_HOOK, 0);
+        if (InterlockedExchange(&g_item_bar_hook_installed, 0) && g_fn_item_bar)
+            p_fnhook_set_outer(g_fn_item_bar, 0);
+        if (InterlockedExchange(&g_hud_item_exp_installed, 0) && g_fn_hud_item_expand)
+            p_fnhook_set_outer(g_fn_hud_item_expand, 0);
+        if (InterlockedExchange(&g_hud_item_cmp_installed, 0) && g_fn_hud_item_compact)
+            p_fnhook_set_outer(g_fn_hud_item_compact, 0);
+        if (InterlockedExchange(&g_hud_ammo_exp_installed, 0) && g_fn_hud_ammo_expand)
+            p_fnhook_set_outer(g_fn_hud_ammo_expand, 0);
+        if (InterlockedExchange(&g_hud_ammo_cmp_installed, 0) && g_fn_hud_ammo_compact)
+            p_fnhook_set_outer(g_fn_hud_ammo_compact, 0);
     }
     remove_ibs_hook();
     remove_hie_hook();

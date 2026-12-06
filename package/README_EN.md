@@ -1,6 +1,6 @@
-# Rise HBG Feel Mod (v1.1.5)
+# Rise HBG Feel Mod (v1.1.6)
 
-Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3 ~ 0.21.1** a feel close to *Monster Hunter Rise*, with **Xbox / Switch Pro / PS4 automatic controller detection & manual layout switching**, full gamepad takeover across in-game Control Types 1/2/3, native Hunter Art delivery (`art_delivery=native`, works out-of-the-box with stock `HunterArtKeys=0`), and a built-in in-game gamepad keybind & 3-tier sensitivity settings page.
+Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3 ~ 0.21.1** a feel close to *Monster Hunter Rise*, with **Xbox / Switch Pro / PS4 automatic controller detection & manual layout switching**, **LB short-tap native camera reset / lock-on monster snap**, **native ammo/item switch preview bubble & sound effect**, full gamepad takeover across in-game Control Types 1/2/3, native Hunter Art delivery (`art_delivery=native`, works out-of-the-box with stock `HunterArtKeys=0`), and a built-in in-game gamepad keybind & 3-tier sensitivity settings page.
 
 ---
 
@@ -32,7 +32,7 @@ Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0
 | Crouch Fire enter/exit (drawn HBG; auto-passthrough during Siege Ammo Select) | `B` | `A` | `○` | `pad_crouch=B` |
 | Sneak / Crouch (sheathed) | `L3` | `L3` | `L3` | `pad_sneak=L3` |
 | Target Lock | `R3` | `R3` | `R3` | `pad_lock=R3` |
-| Function Key (modifier) | `LB` | `L` | `L1` | `pad_func=LB` |
+| Function Key (modifier / short-tap camera reset) | `LB` (tap `≤180ms` = native L camera/lock-on reset; hold = modifier) | `L` | `L1` | `pad_func=LB` / `pad_func_tap_ms=180` |
 | Run | `RB` | `R` | `R1` | `pad_run=RB` |
 | Slow Walk | Left-stick tilt | Left-stick tilt | Left-stick tilt | *(removed `pad_walk`)* |
 | Ammo Up / Down | `LB+Y` / `LB+A` | `L+X` / `L+B` | `L1+△` / `L1+✕` | `pad_ammo_up=FUNC+Y` / `pad_ammo_down=FUNC+A` |
@@ -82,9 +82,9 @@ Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Game
 5. **No WASD camera drift during crouch fire (Valor HBG)** — mouse aiming stays independent.
 6. **Crouch-fire ammo picker fixed** — scroll with wheel, confirm with `Left Mouse`, then fire immediately.
 7. **Empty-mag shoot-button reload (KBM & Gamepad, including aiming)**.
-8. **Wheel ammo switching / Ctrl+Wheel item bar (KBM)** + **LB+Y/A ammo, LB+X/B item bar, RB+X/Y/B Hunter Arts 1–3 (Gamepad)**.
+8. **Wheel ammo switching / Ctrl+Wheel item bar (KBM)** + **LB+Y/A ammo, LB+X/B item bar, RB+X/Y/B Hunter Arts 1–3 (Gamepad)** — every ammo/item switch triggers the game's native 5-slot preview bubble (~550ms, HUD-scoped so immediate firing is never blocked) and plays the native UI switch sound effect (`FN_UI_SE`).
 9. **Quest-entry full magazines & per-ammo clip persistence**.
-10. **Rise-style HBG gamepad customization & in-game menu (Xbox / Switch Pro)** — `L3` sneak, `B` drawn crouch fire / sheathed interact, `R3` target lock, `LB` function key, `RB` run + Hunter Arts, native stick-tilt slow walk; zero external drivers or background processes required.
+10. **Rise-style HBG gamepad customization & in-game menu (Xbox / Switch Pro / PS4)** — `L3` sneak, `B` drawn crouch fire / sheathed interact, `R3` target lock, `LB` short-tap native camera/lock-on reset (`pad_func_tap_ms=180`, set `0` to disable) + hold function key, `RB` run + Hunter Arts, native stick-tilt slow walk; zero external drivers or background processes required.
 11. **No more camera jump while aim-strafing** — analog stick dips below the game's ~49% threshold no longer drop out of aim, and every aimed action keeps the camera heading (no 90–115° snap when pushing the stick again).
 12. **Right stick turns the view in crouch fire** — proportional to stick deflection (Valor crouch fire, LT aim, third person). Left stick / WASD still do not turn the view.
 13. **Camera is free right after every shot** — the ~0.4–0.8 s post-shot camera lock is gone for mouse and right stick (including crouch fire). Recoil animation and strength are unchanged; the bullet still goes where the reticle was at the moment you fired.
@@ -99,7 +99,7 @@ Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Game
 2. Copy the `engine_modules` folder from this archive into the **game root** and merge/overwrite (or run `安装.bat`).
 3. Ensure `<game>\engine_modules\enabled.txt` contains a line reading `riseaim`.
 4. Launch the game. Confirm in `<game>\log.txt`:
-   - `[riseaim] v1.1.5 ...`
+   - `[riseaim] v1.1.6 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---

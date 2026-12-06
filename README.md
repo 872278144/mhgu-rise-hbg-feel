@@ -1,6 +1,6 @@
-# 崛起重弩手感mod（v1.1.5）
+# 崛起重弩手感mod（v1.1.6）
 
-为 `MHGURecomp 0.20.3 ~ 0.21.1` 移植版重弩（HBG）提供接近《怪物猎人：崛起》的键鼠与手柄操作手感，内置 **Xbox / Switch Pro / PS4 三手柄自动识别与手动切换布局**、手柄键位自定义、**三档手柄右摇杆灵敏度调节**、**原生狩技直通投递（无需开启 `HunterArtKeys=1`）** 与诊断导出。
+为 `MHGURecomp 0.20.3 ~ 0.21.1` 移植版重弩（HBG）提供接近《怪物猎人：崛起》的键鼠与手柄操作手感，内置 **Xbox / Switch Pro / PS4 三手柄自动识别与手动切换布局**、**轻点 LB 原生视角回正/锁定怪物回正**、**切弹/切道具原生预览气泡与切换音效**、手柄键位自定义、**三档手柄右摇杆灵敏度调节**、**原生狩技直通投递（无需开启 `HunterArtKeys=1`）** 与诊断导出。
 
 ---
 
@@ -32,7 +32,7 @@
 | **蹲射**（持枪） | `B` | `A` | `○` | `pad_crouch=B` |
 | **蹲下**（潜行） | `L3` | `L3` | `L3` | `pad_sneak=L3` |
 | **锁定目标** | `R3` | `R3` | `R3` | `pad_lock=R3` |
-| **功能键**（修饰键） | `LB` | `L` | `L1` | `pad_func=LB` |
+| **功能键**（修饰键 / 轻点回正视角） | `LB`（轻点 `≤180ms` 原生回正/锁定回正；长按为修饰键） | `L` | `L1` | `pad_func=LB` / `pad_func_tap_ms=180` |
 | 奔跑 | `RB` | `R` | `R1` | `pad_run=RB` |
 | 慢走 | 轻推左摇杆 | 轻推左摇杆 | 轻推左摇杆 | 无（`pad_walk` 已移除） |
 | 切换弹药（上 / 下） | `LB+Y` / `LB+A` | `L+X` / `L+B` | `L1+△` / `L1+✕` | `pad_ammo_up=FUNC+Y` / `pad_ammo_down=FUNC+A` |
@@ -42,14 +42,19 @@
 | 手柄类型显示布局 | SDL3 自动识别 + 热插拔 | 菜单可手动切换 `Xbox/Switch Pro/PS4` | 仅改显示不改绑定 | `pad_layout=auto` |
 | 十字键 | 原生镜头控制（游戏内需把十字键设为「视角」） | 原生 | 原生 | 不占用 |
 
-### 3. v1.1.5 新增：Xbox / Switch Pro / PS4 三手柄适配 + 修复按 RB 误举枪瞄准
+### 3. v1.1.6 新增：轻点 LB 原生回正/锁定回正 + 切弹/切道具原生预览与音效
+
+- **轻点 LB = 原生 L（视角回正 / 锁定怪物回正），长按 LB = 功能键**：按下 `LB`（`pad_func`）并在 `pad_func_tap_ms=180` 毫秒内松开且期间未按组合键时，松开瞬间补发原生 `FIELD_L`（`dash_zr=1` 下 `FIELD_ZL`）脉冲，交由游戏原生逻辑完成视角回正（锁定怪物状态下直接回正到怪物）；按住超过阈值或触发任意 `LB+*` 组合键时照旧剥离原生 `L`，组合键、左键拔刀、蹲射与快捷轮盘零影响；`pad_func_tap_ms=0` 可退回 `v1.1.5` 行为（向后兼容且支持热加载）；局外/菜单/村庄 `0` 误触发。
+- **切弹药 / 切道具原生预览气泡与切换音效**：键鼠滚轮、`Ctrl+滚轮` 以及手柄 `LB+Y/A` / `LB+X/B` 切换后，均自动弹出游戏原生 5 格弹药/道具预览气泡（停留约 `550ms` 自动收起，且仅作用于 HUD 渲染不阻断开火）并播放原生切换音效（`FN_UI_SE(0, 7)`）；通过运行时 ARM32 签名扫描定位 6 个 HUD/音效入口（`0.20.3 ~ 0.21.1` 全命中），不改游戏 UI 资源、不使用假提示框。
+
+### 4. v1.1.5 新增：Xbox / Switch Pro / PS4 三手柄适配 + 修复按 RB 误举枪瞄准
 
 - **修复按 RB 只跑不瞄准（按绑定推导 + 吞原生 R）**：`tier0_hunt_bits_for_btn()` 改为按 `[Gamepad]` 绑定推导，彻底移除 `RB`（及 `dash_zr=1` 下 `RT`）写死的 `WEAPON_R` 位；任务内持重弩（`FIELD + HBG`）且 `pad_aim` 未绑到 `RB`/`RT` 时自动吞掉原生 `R`（日志 `native_R=stripped`），兼容重置系统设置（`SplitDashWeaponR=0`），`RB+X/Y/B` 狩技与手动改绑 `pad_aim=RB` 均正常；局外/城镇/菜单/聊天仍 `taken=0` 零干预。
 - **SDL3 自动识别 + 热插拔**：通过 `SDL3.dll`（`SDL_GetGamepads` / `SDL_GetGamepadType` + USB VID `045E/054C/057E` 兜底）自动识别 Xbox / Switch Pro / PS4 手柄并实时响应热插拔；无法读取 SDL 时回退 Xbox 且功能零退化。
 - **手动切换（兼容 BetterJoy / DS4Windows）**：菜单新增 **「手柄类型 [自动▾] / 当前识别：... / [重新识别]」**，支持 `[Gamepad]` `pad_layout=auto|xbox|switch|ps4`（`ini_version=5`，自动无损保留 `v1.1.3`/`v1.1.4` 已有键位与灵敏度）；BetterJoy / DS4Windows 虚拟 Xbox 手柄用户可直接手动锁定 `Switch Pro` 或 `PS4`，已有绑定值不变。
 - **物理位置为真相**：切布局不改动任何绑定值、冲突判定仍按物理位置，菜单/状态提示/日志/诊断全部按当前布局渲染（如 `LB+X` 在 Switch 显示 `L+Y`、PS4 显示 `L1+□`）；Xbox 布局与 `v1.1.4` 零回退。
 
-### 4. 兼容性、狩技直通与手柄三档灵敏度（v1.1.4 ~ v1.1.5）
+### 5. 兼容性、狩技直通与手柄三档灵敏度（v1.1.4 ~ v1.1.5）
 
 - **支持 MHGURecomp 0.20.3 ~ 0.21.1**：运行时 ARM32/PE 签名扫描解析 24 个 guest 地址（日志 `[riseaim/sym] port=… exports_ok=1`），未知版本自动尝试签名扫描兜底。
 - **无视游戏「操作类型」**：任务内持重弩一律按 mod 14 项崛起键位生效，不受操作类型 1/2/3 影响，绝不双触发。
@@ -59,7 +64,7 @@
 - **与 `GU-CraftWheel` 快捷轮盘共存**：默认狩技在 `RB+X/Y/B` 与轮盘零冲突；若绑定到 `LB+*` 菜单将黄字提示。
 - **只在任务内持重弩时生效**：城镇 / 集会所 / 菜单 / 聊天 / 打开 `F1` 或 `Insert` 覆层（`suppress=1 overlay=1`）时 **`taken=0`**，关闭覆层自动恢复 `taken=14`。
 
-### 4. v1.1.4 新增：三档手柄灵敏度 + 狩技直通
+### 6. v1.1.4 新增：三档手柄灵敏度 + 狩技直通
 
 - 菜单（Insert → 手柄设置）内可直接调 **视角 / 瞄准 / 蹲射** 三档右摇杆灵敏度（0.50~2.00，步进 0.05，即时生效，只影响手柄不碰鼠标）
 - 狩技改为 **原生直通投递**（日志 `art_delivery=native`），不再依赖 `mhgurecomp.ini` 的 `HunterArtKeys`；`RB+X/Y/B` 与 `LB+X/Y/B` 六种绑定均可发动；冷却/忙碌时不误触
@@ -112,7 +117,7 @@
    - 确保文件内包含单独一行 `riseaim`。
    - 若该文件不存在，请新建并在其中写入一行 `riseaim`；若里面已有其他模块名称，请另起一行追加 `riseaim`，**不要覆盖原有内容**。
 4. 启动游戏即可。可在游戏根目录 `log.txt` 中看到以下两行日志确认生效：
-   - `[riseaim] v1.1.5 ...`
+   - `[riseaim] v1.1.6 ...`
    - `[engine modules] riseaim: loaded ...`
 
 ---
@@ -139,7 +144,7 @@
 1. `<游戏目录>\engine_modules\riseaim\` 目录下同时存在 `riseaim.dll` 和 `rise_aim.ini`。
 2. `<游戏目录>\engine_modules\enabled.txt` 中已有单独一行 `riseaim`。
 3. 检查 `<游戏目录>\engine_modules\riseaim\rise_aim.ini` 中 `Enabled=1` 且 `ProbeOnly=0`。
-4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.4`、`art_delivery=native` 与 `[engine modules] riseaim: loaded`。
+4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.6`、`art_delivery=native` 与 `[engine modules] riseaim: loaded`。
 
 **Q：会和 `GUWheelCursor` 或其他 Forge/romfs mod 冲突吗？**
 不会。本模组通过引擎模块目录独立加载，不占用或覆盖 Forge mod 文件，可与 `GUWheelCursor` 等共存。
