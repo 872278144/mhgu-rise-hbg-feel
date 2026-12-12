@@ -1,4 +1,10 @@
-# 崛起重弩手感 mod · v1.1.7
+# 崛起重弩手感 mod · Android 与 PC 模拟器预览分支
+
+**当前分支为 Forge 0.1.0 预览 1。** [下载预览版](https://github.com/872278144/mhgu-rise-hbg-feel/releases/tag/forge-v0.1.0-preview.1) · [安卓安装](ports/forge/Android.md) · [PC 模拟器安装](ports/forge/PC.md) · [按键和实测](ports/forge/Playtest.md) · [源码和验证范围](ports/forge/README.md) · [English](ports/forge/English.md)
+
+目标为 MHGU 1.4.0。安卓包供官方 MHGURecomp APK 使用。PC 包需另装 Forge 2.0.0，Ryujinx 系有上游安装指引，Eden / Yuzu 系为实验支持。两包均未在真实游戏中测试。下方 Windows DLL 的用法与功能仅适用于原生 Windows 版。
+
+## Windows 原生版 · v1.1.7
 
 适用于 **Windows x64 的 MHGURecomp 0.20.3 至 0.22.2**。键鼠和手柄共用一份 `riseaim.dll`，支持 Xbox、Switch Pro 和 PS4 布局、游戏内改键与三档摇杆灵敏度。
 

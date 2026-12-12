@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Rise Aim · PC 手柄配置副本</title>
+<style>
+:root{color-scheme:light;--ink:#173333;--dim:#465d59;--line:#ceddd6;--brand:#006656;--paper:#fffefa}
+*{box-sizing:border-box}
+body{margin:0;background:#eef3ee;color:var(--ink);font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:930px;margin:auto;padding:34px 24px}
+header{display:flex;gap:14px;align-items:center;font-weight:700;color:var(--brand)}
+header span{border-radius:30px;padding:3px 12px;background:#d9eae2;font-size:13px}
+h1{font-size:clamp(25px,4vw,38px);line-height:1.23;letter-spacing:-.02em;margin:21px 0 10px}
+h2{font-size:19px;margin:0 0 11px}
+p{margin:0 0 12px}
+small,footer,li{color:var(--dim)}
+.grid{margin:21px 0;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+section{border:1px solid var(--line);border-radius:18px;padding:22px;background:var(--paper);min-width:0}
+label{font-size:15px;font-weight:600;display:block;margin:14px 0 5px}
+select,input[type=file],button{font:inherit;border:1px solid #a5b9b0;background:white;border-radius:9px;padding:9px;width:100%;color:inherit}
+select,button,input[type=checkbox],input[type=file]{cursor:pointer}
+input[type=checkbox]{accent-color:var(--brand);width:17px;height:17px;vertical-align:middle}
+button{background:var(--brand);font-weight:700;color:white;border:0;padding:12px 10px;margin-top:15px}
+button:disabled{background:#516e66;cursor:default}
+button:hover:enabled{background:#044f44}
+:focus-visible{outline:3px solid #9c5300;outline-offset:3px}
+table{border-collapse:collapse;width:100%;margin-bottom:12px;text-align:left}
+td,th{padding:8px 4px;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--dim)}
+td:first-child{width:30%}
+kbd,code{font:600 14px/1.5 Consolas,monospace;background:#e4eee8;border-radius:5px;padding:3px 6px;word-break:break-all}
+strong{color:#903e08}
+#note{font-size:15px;background:#fff1dd;padding:10px 13px;border-radius:8px;color:#69300a}
+#result{display:block;color:var(--brand);font-size:14px;line-height:1.6;padding-top:9px;overflow-wrap:anywhere}
+#result[data-error]{color:#923605}
+details{margin-top:9px;font-size:14px;color:var(--dim)}
+summary{cursor:pointer;font-weight:600;color:var(--brand)}
+textarea{width:100%;height:145px;resize:vertical;font:13px/1.5 Consolas,monospace;
+         background:#f5f8f5;border:1px solid var(--line);padding:8px;border-radius:7px}
+ol{padding-left:1.5em;margin:0}
+li+li{margin-top:7px}
+footer{margin-top:16px;font-size:13px;text-align:center}
+@media(max-width:740px){main{padding:20px 14px}.grid{grid-template-columns:1fr}section{padding:17px}}
+</style>
+</head>
+<body>
+<main>
+<header>RISE AIM <span>PC 模拟器 · 离线工具</span></header>
+<h1>为重弩另存一份手柄配置</h1>
+<p>适合 Forge 无法启动时使用。仅交换按键，<strong>不能实现横移、自动装填或情境改键</strong>。请先停用 Rise Aim 插件，避免两次改键。</p>
+<div class="grid">
+<section>
+<h2>1　选择原始配置</h2>
+<small>在模拟器内先单独保存手柄配置。此页只在本机处理你选择的文件，不上传，也不写回原件。</small>
+<label for="pad">Eden / Yuzu 的 INI 或 Ryujinx 的 JSON</label>
+<input type="file" id="pad" accept=".ini,.json">
+<label for="scheme">游戏内操作类型</label>
+<select id="scheme">
+<option value="1">类型 1 · 原来按 R 瞄准</option>
+<option value="2">类型 2 · 原来按 ZR 瞄准</option>
+</select>
+<label><input type="checkbox" checked id="shot"> 同时把射击放到 ZR</label>
+<button id="save" type="button" disabled>下载新配置</button>
+<output id="result" role="status" aria-live="polite">请选择原始文件，最大 512 KiB。</output>
+<details id="manual" hidden>
+<summary>下载受限？展开配置文本</summary>
+<p>将下方文本全选复制，用 UTF-8 编码另存为上方文件名。保留原始扩展名，避免附加 .txt。内容含本机按键信息，请勿公开。</p>
+<textarea aria-label="新配置文本" id="copy" readonly spellcheck="false" wrap="off"></textarea>
+</details>
+</section>
+<section>
+<h2>2　核对按键</h2>
+<small>左侧按原配置上的 Switch 键名标注。作用会覆盖所有场景，包括城镇和菜单。</small>
+<table>
+<thead><tr><th>原按键</th><th>新发出的按键</th><th>主要用途</th></tr></thead>
+<tbody id="preview"></tbody>
+</table>
+<p id="note"></p>
+<small>本工具按键位交换。按键名以模拟器里的绑定为准，实体手柄的印字可能不同。</small>
+</section>
+</div>
+<section>
+<h2>3　导入与还原</h2>
+<ol>
+<li>完整退出模拟器，把下载的新文件放在原配置旁。Eden / Yuzu 一般在用户目录的 <code>config/input</code> 中。Ryujinx 请选择保存原手柄配置的文件夹。保留原件，如有重名请改名。</li>
+<li>重开模拟器，选用新配置。先在控制器测试页核对右侧按键，再进入离线任务。启动 Forge 插件前请恢复原配置。</li>
+<li>要还原，只需在模拟器中切回原配置。如无法识别输入文件，可照表手动新建配置。无需编辑全局设置或存档。</li>
+</ol>
+</section>
+<footer>Rise Aim 0.1.0 · 预览版　|　配置可能包含本机设备标识，请留在本地。</footer>
+</main>
+<script id="transform">
+"use strict";
+// Destination Switch role -> the binding taken from the old profile.
+// Each option is a permutation so no button disappears.
+function swapMap(type, shot) {
+    if (type === "1") return shot ? {r:"zl", zl:"r", a:"zr", zr:"a"} : {r:"zl", zl:"r"};
+    if (type === "2") return shot ? {zr:"zl", a:"zr", zl:"a"} : {zr:"zl", zl:"zr"};
+    throw Error("请选择游戏里的操作类型。");
+}
+function validate(values, map) {
+    const v = Object.keys(map).map(k => values[k]);
+    if (v.some(s => typeof s !== "string" || !s.trim() || /^"?(unbound|none|empty|unknown|invalid|-1|null|)"?$/i.test(s.trim())))
+        throw Error("有按键未绑定。请先在模拟器中明确绑定所需按键，另存为手柄配置。");
+    if (new Set(v).size !== v.length)
+        throw Error("待交换的按键重复。请先把它们分别绑定到不同按键。");
+}
+function changeIni(source, map) {
+    const nl = source.includes("\r\n") ? "\r\n" : "\n";
+    const lines = source.split(/\r?\n/);
+    const values = {}, indexes = {}, defaults = {};
+    let section = "";
+    lines.forEach((line,i) => {
+        const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+        if (header) {
+            if (section || header[1].toLowerCase() !== "controls")
+                throw Error("需要独立的 [Controls] 手柄配置。请勿选择全局或游戏设置文件。");
+            section = "controls";
+            return;
+        }
+        if (/^\s*player_\d+_/i.test(line))
+            throw Error("检测到多玩家设置。请改选 config/input 里的独立配置。");
+        const m = /^(\s*button_(a|zl|zr|r)(\\default)?\s*=\s*)(.*)$/i.exec(line);
+        if (!m || !section) return;
+        const k = m[2].toLowerCase();
+        if (!Object.hasOwn(map,k)) return;
+        const index = m[3] ? defaults : indexes;
+        if (index[k]) throw Error("发现重复键名。请从模拟器重新保存配置后再试。");
+        index[k] = {line:i, prefix:m[1]};
+        if (!m[3]) values[k] = m[4].trim();
+    });
+    if (!section) throw Error("没有找到独立的 [Controls] 配置。");
+    validate(values,map);
+    for (const [key,src] of Object.entries(map)) {
+        const slot = indexes[key], flag = defaults[key];
+        let value = values[src];
+        if (!/(?:^|[" ,])engine(?:\:|\$0)/i.test(value))
+            throw Error("未识别此版本的输入格式。请使用手动改键。");
+        if (flag) lines[flag.line] = flag.prefix + "false";
+        else value += nl + "button_" + key + "\\default=false";
+        lines[slot.line] = slot.prefix + value;
+    }
+    return lines.join(nl);
+}
+function changeJson(source, map) {
+    let obj;
+    try {
+        obj = JSON.parse(source, (key,value) => {
+            if (typeof value === "number" && (!Number.isFinite(value) ||
+                Math.abs(value)>Number.MAX_SAFE_INTEGER)) throw Error();
+            return value;
+        });
+    } catch { throw Error("此 JSON 无法安全转换。请改选模拟器导出的独立手柄配置。"); }
+    function find(o, name) {
+        if (o && typeof o === "object" && !Array.isArray(o)) {
+            const keys = Object.keys(o).filter(k=>k.toLowerCase().replaceAll("_","")===name);
+            if (keys.length===1) return keys[0];
+        }
+        throw Error("未在配置顶层识别到左右手柄和所需按键。请勿选择全局 Config.json。");
+    }
+    const left = obj[find(obj,"leftjoycon")], right = obj[find(obj,"rightjoycon")];
+    const values = {}, slots = {};
+    for (const k of Object.keys(map)) {
+        const side = k==="zl" ? left : right;
+        const name = find(side, "button"+k);
+        values[k] = side[name];
+        slots[k] = {side,name};
+    }
+    validate(values,map);
+    for (const [k,src] of Object.entries(map)) {
+        const {side,name} = slots[k];
+        side[name] = values[src];
+    }
+    return JSON.stringify(obj,null,2)+"\n";
+}
+function convert(text, name, type, shot) {
+    if (/^(?:RiseAim_Pad|qt-config|config)(?:[._ -]|$)/i.test(name))
+        throw Error("请选择原始独立配置，避免重复交换或误选全局设置。");
+    if (!text || text.length>524288 || text.includes("\0"))
+        throw Error("只接受小于 512 KiB 的 UTF-8 独立手柄配置。");
+    const map = swapMap(type,shot);
+    const ext = name.split(".").pop().toLowerCase();
+    const mark = text.startsWith("\ufeff") ? "\ufeff" : "";
+    const body = text.slice(mark.length);
+    let converted;
+    if (ext==="ini") converted=changeIni(body,map);
+    else if (ext==="json") converted=changeJson(body,map);
+    else throw Error("请选择 .ini 或 .json 文件。");
+    return {data:mark+converted, name:"RiseAim_Pad_T"+type+(shot?"_Both":"_Aim")+"."+ext};
+}
+</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const file = byId("pad"), type = byId("scheme"), fire = byId("shot"),
+      out = byId("result"), btn = byId("save");
+let pending = null, generation=0;
+function report(message, error=false) {
+    out.textContent=message;
+    out.toggleAttribute("data-error", error);
+}
+function render() {
+    const t=type.value, shot=fire.checked, map=swapMap(t,shot);
+    const rows=byId("preview");
+    rows.replaceChildren();
+    for (const from of ["zl","zr","r","a"]) {
+        const dest=Object.keys(map).find(k=>map[k]===from) || from;
+        const action = (t==="1" ? dest==="r" : dest==="zr") ? "瞄准 / 跑步" :
+            dest==="a" ? "射击 / 确认" : "原 "+dest.toUpperCase()+" 功能";
+        const row=rows.insertRow();
+        row.insertCell().appendChild(document.createElement("kbd")).textContent=from.toUpperCase();
+        row.insertCell().textContent=dest.toUpperCase();
+        row.insertCell().textContent=action;
+    }
+    byId("note").textContent=shot ? "游戏内原本用 A 确认的地方，请改按 ZR。若不习惯，可取消勾选，只换瞄准键。" :
+        "原本用 A 确认的地方仍按 A。射击保留原来的 A 键。";
+}
+async function refresh() {
+    const n=++generation;
+    pending=null;
+    byId("manual").hidden=true;
+    byId("manual").open=false;
+    byId("copy").value="";
+    render();
+    btn.disabled=true;
+    const picked=file.files[0];
+    if (!picked) return report("请选择原始文件，最大 512 KiB。");
+    try {
+        if (picked.size>524288) throw Error("文件过大，请选择独立手柄配置。");
+        const data=await picked.arrayBuffer();
+        if (n!==generation) return;
+        const source=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(data);
+        pending=convert(source,picked.name,type.value,fire.checked);
+        byId("copy").value=pending.data;
+        byId("manual").hidden=false;
+        report("已生成 "+pending.name+"，请核对按键后下载。");
+        btn.disabled=false;
+    } catch (e) {
+        if (n===generation) report(e instanceof TypeError ? "请使用 UTF-8 编码的原始配置文件。" : e.message,true);
+    }
+}
+for (const el of [file,type,fire]) el.addEventListener("change", refresh);
+btn.addEventListener("click",()=>{
+    if (!pending) return;
+    const link=document.createElement("a");
+    const url=URL.createObjectURL(new Blob([pending.data],{type:"application/octet-stream"}));
+    link.href=url;
+    link.download=pending.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
+    report("已请求下载 "+pending.name+"。请将新文件放在原配置旁。");
+});
+render();
+</script>
+</body>
+</html>
