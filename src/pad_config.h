@@ -206,7 +206,7 @@ void pad_diag_update_gate(const RiseGateDiag *diag);
 void pad_diag_get_gate(RiseGateDiag *out);
 void pad_diag_update_art(const RiseArtStatus *st);
 void pad_diag_get_art(RiseArtStatus *out);
-void pad_diag_update_sens_live(int mode, float value);
+float pad_config_sens(int mode);
 void pad_diag_get_sens_live(RiseSensLive *out);
 
 const char *pad_layout_ini_name(PadLayout mode);

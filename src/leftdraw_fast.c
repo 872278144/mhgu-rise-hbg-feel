@@ -94,7 +94,6 @@ static fn_bool_void p_overlay_menu_open;
 static fn_bool_void p_act_art_keys;
 static fn_bool_void p_act_split;
 static fn_u64_u64 p_act_injected;
-static fn_int_void p_last_device;
 static fn_input_get p_input_get;
 static volatile uint64_t *p_present_count;
 static HANDLE g_fast_thread;
@@ -813,7 +812,7 @@ uint64_t leftdraw_fast_eval_rb_aim_step_for_test(int in_field_hbg, int ui_blocke
 
 static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
                               uint64_t *pulse, int nvars, uint64_t frame) {
-    if (!InterlockedCompareExchange(&g_fast_enabled, 0, 0) || !host || !hold || !pulse) {
+    if (sym_guest_state() != 1 || !InterlockedCompareExchange(&g_fast_enabled, 0, 0) || !host || !hold || !pulse) {
         return;
     }
 
@@ -1558,6 +1557,7 @@ finish_pad_bits:;
 }
 
 static void handle_attack_a_edge(int rising, int falling, int from_sdl) {
+    if (sym_guest_state() != 1) return;
     if (!InterlockedCompareExchange(&g_fast_enabled, 0, 0)) return;
     if (!rising && !falling) return;
 
@@ -1719,6 +1719,10 @@ static DWORD WINAPI fast_watcher(LPVOID unused) {
     uint64_t last_opt_poll_ms = 0;
 
     while (!g_fast_stop) {
+        if (sym_guest_state() != 1) {
+            Sleep(20);
+            continue;
+        }
         Sleep(2);
         uint64_t tick = GetTickCount64();
 
@@ -1846,7 +1850,6 @@ void leftdraw_fast_start(int enabled) {
     p_act_art_keys = (fn_bool_void)GetProcAddress(executable, "act_art_keys");
     p_act_split = (fn_bool_void)GetProcAddress(executable, "act_split");
     p_act_injected = (fn_u64_u64)GetProcAddress(executable, "act_injected");
-    p_last_device = (fn_int_void)GetProcAddress(executable, "host_input_last_device");
     p_input_get = (fn_input_get)GetProcAddress(executable, "input_get");
     p_present_count = (volatile uint64_t *)GetProcAddress(executable, "g_present_count");
     riseaim_log("[leftdraw-fast] symbols act_inject=%d input_view_context=%d "

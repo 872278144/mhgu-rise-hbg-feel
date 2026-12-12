@@ -1,3 +1,4 @@
+#include "version.h"
 #include "pad_config.h"
 #include "act_hook.h"
 #include "sym_resolve.h"
@@ -175,6 +176,7 @@ static const char k_default_riseaim_header[] =
     "Enabled=1\n"
     "ProbeOnly=0\n"
     "ProbeIntervalMs=250\n"
+    "CameraDiagnostics=0\n"
     "MaxTurnRateDeg=0\n"
     "Sensitivity=1.0\n"
     "AimFOV=1.12\n"
@@ -305,11 +307,22 @@ void pad_diag_get_art(RiseArtStatus *out) {
     ReleaseSRWLockShared(&g_pad_lock);
 }
 
-void pad_diag_update_sens_live(int mode, float value) {
-    AcquireSRWLockExclusive(&g_pad_lock);
-    g_sens_live.mode = mode;
-    g_sens_live.value = value;
-    ReleaseSRWLockExclusive(&g_pad_lock);
+float pad_config_sens(int mode) {
+    /* Avoid copying all key bindings and taking an exclusive lock on
+       every camera update. A diagnostic snapshot changes only on a
+       mode switch or a sensitivity edit. */
+    AcquireSRWLockShared(&g_pad_lock);
+    float val = mode == 2 ? g_cfg.crouch_sens : mode == 1 ? g_cfg.aim_sens : g_cfg.cam_sens;
+    if (!(val >= 0.50f && val <= 2.00f)) val = 1.0f;
+    int changed = g_sens_live.mode != mode || g_sens_live.value != val;
+    ReleaseSRWLockShared(&g_pad_lock);
+    if (changed) {
+        AcquireSRWLockExclusive(&g_pad_lock);
+        g_sens_live.mode = mode;
+        g_sens_live.value = val;
+        ReleaseSRWLockExclusive(&g_pad_lock);
+    }
+    return val;
 }
 
 void pad_diag_get_sens_live(RiseSensLive *out) {
@@ -2247,7 +2260,7 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     fprintf(f, "=== Rise Aim (崛起重弩手感 Mod) Diagnostics ===\n");
-    fprintf(f, "version: v1.1.6\n");
+    fprintf(f, "version: " RISEAIM_VERSION "\n");
     fprintf(f, "timestamp: %04u-%02u-%02u %02u:%02u:%02u\n",
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     fprintf(f, "port_version: %s (known=%d accepted=%d)\n",
@@ -2369,6 +2382,13 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
                 (unsigned)g_riseaim_syms.meta[i].scans,
                 (unsigned)g_riseaim_syms.meta[i].candidates);
     }
+    extern int aim_strafe_is_active(void);
+    extern void aim_strafe_write_diag(FILE *f);
+    fprintf(f, "\n[Aimed movement]\n");
+    fprintf(f, "guest_state=%d aim_strafe_active=%d camera_counters=%d\n",
+            sym_guest_state(), aim_strafe_is_active(),
+            g_riseaim_mousecam.stick_runs && g_riseaim_mousecam.aimcam_runs);
+    aim_strafe_write_diag(f);
     fprintf(f, "\n[Mousecam Host Bind]\n");
     fprintf(f, "bound=%d src=%s dx=%p cam=%p take_turn=%p aim_pitch_turn=%p\n\n",
             (int)g_riseaim_mousecam.bound,

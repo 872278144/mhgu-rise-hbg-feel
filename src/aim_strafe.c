@@ -1,4 +1,4 @@
-// MHGURecomp (0.20.3 ~ 0.21.1+), HBG aimed walk. Guest angles are one turn per 65536.
+// MHGURecomp (Windows x64), HBG aimed walk. Guest angles are one turn per 65536.
 #include <windows.h>
 #include <math.h>
 #include <stdbool.h>
@@ -80,12 +80,56 @@ static struct {
 static bool holding_aim(uint32_t p);
 static bool is_roll(uint32_t p);
 
+/* The player and camera are checked repeatedly by nested callbacks. Reuse
+ * successful region checks for this game thread and present only. Never cache
+ * the player flags/angles or a failed check, and never carry a mapping across
+ * a frame boundary. Limit each hit to the queried object's local 16 KiB. */
+typedef struct { uintptr_t start, end; } CheckedRange;
+static _Thread_local struct {
+    uint64_t frame;
+    CheckedRange ranges[2];
+    unsigned next;
+} checked;
+static int camera_diagnostics;
+
+/* First observations only, reset on DLL load. No per-frame files, input history
+   or per-player data; these bits distinguish "installed" from "actually ran". */
+enum { SEEN_AIM = 1, SEEN_WALK = 2, SEEN_LATERAL = 4, SEEN_ROOT = 8, SEEN_ROTATION = 16 };
+static volatile LONG observations;
+static void observe(LONG bit) {
+    if (!(observations & bit)) InterlockedOr(&observations, bit);
+}
+void aim_strafe_write_diag(FILE *f) {
+    LONG seen = InterlockedCompareExchange(&observations, 0, 0);
+    fprintf(f, "aim_seen=%d walk_seen=%d lateral_basis_seen=%d root_basis_seen=%d animation_rotated=%d\n",
+            !!(seen & SEEN_AIM), !!(seen & SEEN_WALK), !!(seen & SEEN_LATERAL),
+            !!(seen & SEEN_ROOT), !!(seen & SEEN_ROTATION));
+}
+
 static bool guest_readable(uint32_t a, size_t n) {
+    if (!n || n > UINT32_MAX - a) return false;
+    uintptr_t begin = GUEST(a), end = begin + n;
+    uint64_t frame = present ? *present : 0;
+    if (frame && checked.frame == frame) {
+        for (unsigned i = 0; i < 2; ++i) {
+            CheckedRange r = checked.ranges[i];
+            if (r.start <= begin && end <= r.end) return true;
+        }
+    } else {
+        checked.frame = frame;
+        checked.ranges[0].end = checked.ranges[1].end = 0;
+    }
     MEMORY_BASIC_INFORMATION m;
-    return VirtualQuery((const void *)GUEST(a), &m, sizeof m) &&
-           m.State == MEM_COMMIT &&
-           !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
-           GUEST(a) + n <= (uintptr_t)m.BaseAddress + m.RegionSize;
+    if (!VirtualQuery((const void *)begin, &m, sizeof m) || m.State != MEM_COMMIT ||
+        (m.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+    uintptr_t limit = (uintptr_t)m.BaseAddress + m.RegionSize;
+    if (end > limit) return false;
+    if (frame) {
+        CheckedRange *slot = &checked.ranges[checked.next++ & 1u];
+        slot->start = begin;
+        slot->end = limit < begin + 0x4000u ? limit : begin + 0x4000u;
+    }
+    return true;
 }
 
 static bool valid_player(uint32_t p) {
@@ -130,6 +174,7 @@ static uint32_t resolve_cam(uint32_t p) {
 
 enum SnapGate { GATE_CONTEXT, GATE_PLAYER, GATE_WEAPON, GATE_DRAWN, GATE_MASK, GATE_AIM, GATE_OK };
 static void snap_skip(enum SnapGate gate, const char *ctx) {
+    if (!camera_diagnostics) return;
     static const char *const reasons[] = {"context", "player", "weapon", "drawn", "state_mask", "holding_aim"};
     static uint64_t last[sizeof reasons / sizeof reasons[0]];
     uint64_t now = GetTickCount64();
@@ -154,7 +199,7 @@ static void snap_at(uint32_t p, volatile uint32_t *destination) {
         }
         return;
     }
-    if (p < 0x08000000u || p > 0xf0000000u - 0x2510u || (p & 3)) {
+    if (p < 0x08000000u || p > 0xf0000000u - 0x2510u || (p & 3) || !guest_readable(p, 0x2510u)) {
         if (p == snap.player) snap.pending = false;
         snap_skip(GATE_PLAYER, ctx);
         if (riseaim_session_enabled) riseaim_session_note_snap(*present, 2);
@@ -227,7 +272,7 @@ static void snap_at(uint32_t p, volatile uint32_t *destination) {
     if (diff == INT16_MIN && snap_cap < 32760) {
         snap.pending = false;
         uint64_t now = GetTickCount64();
-        if (!snap.last_ambiguous || now - snap.last_ambiguous >= 1000) {
+        if (camera_diagnostics && (!snap.last_ambiguous || now - snap.last_ambiguous >= 1000)) {
             host->log("[riseaim/aimsnap] skip=180deg_ambiguous frame=%llu ctx=%s\n",
                       (unsigned long long)frame, ctx);
             snap.last_ambiguous = now;
@@ -250,7 +295,7 @@ static void snap_at(uint32_t p, volatile uint32_t *destination) {
     snap.last_write = frame;
     snap.pending = abs(diff - step) > 32;
     uint64_t now = GetTickCount64();
-    if (!snap.last_log || now - snap.last_log >= 1000) {
+    if (camera_diagnostics && (!snap.last_log || now - snap.last_log >= 1000)) {
         host->log("[riseaim/aimsnap] diff=%d step=%d frame=%llu ctx=%s\n", diff, step,
                   (unsigned long long)frame, ctx);
         snap.last_log = now;
@@ -261,7 +306,7 @@ static void snap_entry(Cpu *c) {
     uint32_t p = c->r[0];
     snap_at(p, &U32(p + BODY_YAW));
     next_hook(c, BODY_TURN);
-    if (p >= 0x08000000u && p <= 0xf0000000u - 0x2510u && !(p & 3) && (U8(p + 0x13cc) & 1)) {
+    if (valid_player(p)) {
         if (riseaim_session_enabled) riseaim_session_sample(p, 0);
         else if (riseaim_jump_enabled) riseaim_jump_sample(p, 0);
     }
@@ -283,10 +328,6 @@ static void install_snap(void) {
     host->log("[riseaim] aimsnap: no verified dispatch site\n");
 }
 
-static _Thread_local struct {
-    uint32_t player;
-    uint64_t mode_frame;
-} yaw;
 static _Thread_local uint32_t stopped_player;
 
 static bool bind_mouse_queue(HMODULE exe) {
@@ -298,8 +339,7 @@ static bool bind_mouse_queue(HMODULE exe) {
 }
 
 static bool holding_aim(uint32_t p) {
-    return InterlockedCompareExchange(&ready, 0, 0) && p >= 0x08000000u &&
-           p < 0xf0000000u && !(p & 3) && (U8(p + 0x13cc) & 1) &&
+    return InterlockedCompareExchange(&ready, 0, 0) && valid_player(p) &&
            weapon() == 4 && U8(p + 0x114c) && (U32(p + 0x13f4) & 0x8000);
 }
 
@@ -418,9 +458,10 @@ static const char *sens_mode_name(int mode) {
 
 static float select_pad_sens(uint32_t p, int *out_mode) {
     int mode = 0;
-    if (valid_player(p) && is_any_crouch_act(U16(p + 0x2506), U16(p + 0x250a))) {
+    bool valid = valid_player(p);
+    if (valid && is_any_crouch_act(U16(p + 0x2506), U16(p + 0x250a))) {
         mode = 2;
-    } else if (valid_player(p) && holding_aim(p)) {
+    } else if (valid && holding_aim(p)) {
         mode = 1;
     }
     if (out_mode) *out_mode = mode;
@@ -430,11 +471,7 @@ static float select_pad_sens(uint32_t p, int *out_mode) {
         val = test_sens_override[mode];
     } else {
 #ifndef AIM_STRAFE_TEST
-        PadConfig cfg;
-        pad_config_get(&cfg);
-        val = (mode == 2) ? cfg.crouch_sens : (mode == 1) ? cfg.aim_sens : cfg.cam_sens;
-        if (!(val >= 0.50f && val <= 2.00f)) val = 1.0f;
-        pad_diag_update_sens_live(mode, val);
+        val = pad_config_sens(mode);
 #endif
     }
     return val;
@@ -462,7 +499,7 @@ static bool read_rstick_raw(int32_t *rx, int32_t *ry) {
 
 static void log_sens_sample(int mode, float sens, int32_t rx, int32_t ry,
                             int32_t raw_dyaw, int32_t dyaw, uint16_t yaw_after) {
-    if (!host || !host->log || !present) return;
+    if (!camera_diagnostics || !host || !host->log || !present) return;
     uint64_t now = GetTickCount64();
     bool changed = (mode != last_sens_log_mode) || (fabsf(sens - last_sens_log_val) >= 0.004f);
     if (changed || !last_sens_log_ms || now - last_sens_log_ms >= 200ull) {
@@ -519,10 +556,6 @@ static void rstick_turn_scaled(float nx, float ny, uint8_t inv, float dt, float 
     if (inv & 1u) pit = -pit;
     *dyaw = (int32_t)lroundf(yaw);
     *dpitch = (int32_t)lroundf(pit);
-}
-
-static void rstick_turn(float nx, float ny, uint8_t inv, float dt, int32_t *dyaw, int32_t *dpitch) {
-    rstick_turn_scaled(nx, ny, inv, dt, 1.0f, dyaw, dpitch);
 }
 
 static void apply_pitch(Cpu *c, uint32_t cam, uint32_t p, int32_t dpitch) {
@@ -596,7 +629,7 @@ static void shot_track(uint32_t p, uint16_t st, uint16_t no, uint64_t frame) {
         uint8_t ammo_now = guest_readable(p + 0x2b82u, 1) ? U8(p + 0x2b82u) : 0;
         if (ammo_now != shot.ammo_before || frame - shot.start_frame > 24) {
             shot.pending_spawn = false;
-            if (host && host->log)
+            if (camera_diagnostics && host && host->log)
                 host->log("[riseaim/cam] shot_spawn frame=%llu dt=%llu act=%x:%02x fire_yaw=%u aim_yaw=%u muzzle_yaw=%u\n",
                           (unsigned long long)frame, (unsigned long long)(frame - shot.start_frame),
                           (unsigned)st, (unsigned)no, (unsigned)shot.fire_aim_yaw,
@@ -715,7 +748,7 @@ static void apply_post_shot_camera(Cpu *c, uint32_t p, uint32_t cam) {
     }
     bool moved = U16(cam + 0x9dc) != cam_before || U16(cam + 0x9d8) != pitch_before;
     if (!shot.first_input_frame) shot.first_input_frame = frame;
-    if (!shot.logged && (dyaw || dpitch) && host && host->log) {
+    if (camera_diagnostics && !shot.logged && (dyaw || dpitch) && host && host->log) {
         shot.logged = true;
         host->log("[riseaim/cam] post_shot frame=%llu lock=%d lag_frames=%u act=%x:%02x src=%s dyaw=%d dpitch=%d fire_yaw=%u muzzle_yaw=%u pending=%d\n",
                   (unsigned long long)frame, moved ? 0 : 1,
@@ -752,7 +785,8 @@ static void cam_monitor(uint32_t p, uint32_t cam) {
         int dcam = (int16_t)(cam_look - cam_mon.cam_look);
         int worst = abs(dyaw) >= abs(dcam) ? dyaw : dcam;
         uint64_t now = GetTickCount64();
-        if (abs(worst) > 2000) {
+        if (abs(worst) > 2000 && now - cam_mon.last_log_ms >= 250) {
+            cam_mon.last_log_ms = now;
             host->log("[riseaim/cam] JUMP frame=%llu act=%x:%02x yaw_before=%u yaw_after=%u cam_look=%u body_yaw=%u delta=%d\n",
                       (unsigned long long)frame, (unsigned)st, (unsigned)no, (unsigned)cam_mon.yaw,
                       (unsigned)yaw, (unsigned)cam_look, (unsigned)U16(p + BODY_YAW), worst);
@@ -854,7 +888,7 @@ static void align_crouch_yaw_to_camera(uint32_t p) {
     snap.pending = false;
 
     int diff = (int16_t)(cam_look - yaw_before);
-    if (host && host->log) {
+    if (camera_diagnostics && host && host->log) {
         host->log("[riseaim/crouchsnap] act=%x:%02x yaw_before=%u yaw_after=%u cam_look=%u diff=%d frame=%llu\n",
                   (unsigned)U16(p + 0x2506), (unsigned)U16(p + 0x250a),
                   (unsigned)yaw_before, (unsigned)cam_look, (unsigned)cam_look,
@@ -864,7 +898,8 @@ static void align_crouch_yaw_to_camera(uint32_t p) {
 
 static void camera_stick(Cpu *c) {
     uint32_t cam = c->r[0];
-    if (!image || cam < 0x08000000u || cam >= 0xf0000000u || (cam & 3)) {
+    if (!image || cam < 0x08000000u || cam > 0xf0000000u - 0x1000u || (cam & 3) ||
+        !guest_readable(cam + 0x85cu, 0x9f0u - 0x85cu)) {
         next_hook(c, CAMERA_STICK);
         return;
     }
@@ -907,7 +942,7 @@ static void camera_stick(Cpu *c) {
                 U32(cam + 0x9e0) = (uint16_t)e0;
                 log_sens_sample(smode, sens, rx, ry, base_dy, dyaw, U16(cam + 0x9ec));
                 uint64_t now = GetTickCount64();
-                if (host && host->log && (!crouch_rstick_active || now - last_rstick_log_ms >= 250)) {
+                if (camera_diagnostics && host && host->log && (!crouch_rstick_active || now - last_rstick_log_ms >= 250)) {
                     host->log("[riseaim/crouchcam] rstick=(%d,%d) applied=1 src=proportional sens=%.2f dyaw=%d dpitch=%d frame=%llu\n",
                               (int)rx, (int)ry, (double)sens, (int)dyaw, (int)dpitch,
                               (unsigned long long)*present);
@@ -916,7 +951,7 @@ static void camera_stick(Cpu *c) {
                 crouch_rstick_active = true;
             } else if (!rstick_raw && crouch_rstick_active) {
                 crouch_rstick_active = false;
-                if (host && host->log)
+                if (camera_diagnostics && host && host->log)
                     host->log("[riseaim/crouchcam] rstick=(0,0) applied=0 frame=%llu\n", (unsigned long long)*present);
             }
         } else if (rstick_only && valid_player(p) && weapon() == 4) {
@@ -961,7 +996,7 @@ static void camera_stick(Cpu *c) {
         }
         if (riseaim_session_enabled) riseaim_session_add_mouse_dx(*present, rx0 - RAW_X);
         if (valid_player(p)) {
-            dpad_cam_observe(p, cam);
+            if (camera_diagnostics) dpad_cam_observe(p, cam);
             if (riseaim_session_enabled) riseaim_session_sample(p, cam);
             else if (riseaim_jump_enabled) riseaim_jump_sample(p, cam);
         }
@@ -1039,11 +1074,11 @@ static void aim_turn(Cpu *c) {
     uint32_t p = c->r[0];
     if (present && p >= 0x08000000u && p < 0xf0000000u && !(p & 3)) last_turn_present = *present;
     last_aim_mode = c->r[1];
-    if (valid_player(p) && holding_aim(p))
+    if (holding_aim(p)) {
+        observe(SEEN_AIM);
         snap_at(p, &U32(p + BODY_YAW));
+    }
     if (aimed_walk(p)) {
-        yaw.player = c->r[1] == 0 ? p : 0;
-        yaw.mode_frame = *present;
         uint32_t cam = resolve_cam(p);
         uint16_t aim_before = U16(p + AIM_YAW);
         float pit_before = F32(p + 0x14b8u);
@@ -1083,7 +1118,6 @@ static void aim_turn(Cpu *c) {
         }
         return;
     }
-    if (yaw.player == p) yaw.player = 0;
     if (is_crouch_fire(p)) {
         // Crouch fire (Siege Mode): the left stick / WASD must not turn the aim,
         // but the right stick must (v1.1.2/v1.1.4), scaled by pad_crouch_sens.
@@ -1109,7 +1143,7 @@ static void aim_turn(Cpu *c) {
             c->v.f[0] = 0.0f;
         }
         uint64_t now = GetTickCount64();
-        if (host && host->log && present &&
+        if (camera_diagnostics && host && host->log && present &&
             ((rs && (!crouch_rstick_active || now - last_rstick_log_ms >= 250)) ||
              (!rs && crouch_rstick_active))) {
             host->log("[riseaim/crouchcam] rstick=(%d,%d) applied=%d sens=%.2f dyaw=%d dpitch=%.3f yaw=%u frame=%llu\n",
@@ -1182,7 +1216,7 @@ static void aim_turn(Cpu *c) {
         is_shot_recoil_act(hold_st, hold_no) && last_post_shot_present != *present) {
         int dcam = (int16_t)(U16(cam_h + 0x9dc) - cam0);
         if (dcam && !shot.first_input_frame) shot.first_input_frame = *present;
-        if (dcam && !shot.logged && host && host->log) {
+        if (dcam && !shot.logged && camera_diagnostics && host && host->log) {
             shot.logged = true;
             host->log("[riseaim/cam] post_shot frame=%llu lock=0 lag_frames=%u act=%x:%02x src=native dyaw=%d fire_yaw=%u muzzle_yaw=%u pending=%d\n",
                       (unsigned long long)*present, (unsigned)(*present - shot.first_input_frame),
@@ -1239,8 +1273,10 @@ static void aim_camera(Cpu *c) {
     }
     if (valid_player(p) && strafe_valid_cam_for(cam, p)) {
         apply_post_shot_camera(c, p, cam);
-        cam_monitor(p, cam);
-        dpad_cam_observe(p, cam);
+        if (camera_diagnostics) {
+            cam_monitor(p, cam);
+            dpad_cam_observe(p, cam);
+        }
     }
     if (valid_player(p)) {
         if (riseaim_session_enabled) riseaim_session_sample(p, cam);
@@ -1366,14 +1402,18 @@ static bool stationary_blend(uint32_t p) {
 }
 
 static bool movement_basis(uint32_t p, uint16_t *basis) {
-    if (!aimed_walk(p)) return false;
-    if (yaw.mode_frame == *present && yaw.player == 0) return false;
+    /* AIM_TURN's second argument selects camera behaviour. Non-zero
+       modes are also valid during a 2:16 aimed walk. Let the actual
+       player action and effective movement input determine the basis. */
+    if (!aimed_walk(p) || (U32(p + 0x4bc) & 0x2020)) return false;
+    observe(SEEN_WALK);
     int32_t stick[4];
     uint64_t buttons;
     input_get(&buttons, stick); // effective remapped movement, Y positive forward
     if (!stick[0] && !stick[1]) return false;
     int offset = (int)lround(atan2(-(double)stick[0], stick[1]) * (65536.0 / 6.283185307179586));
     *basis = (uint16_t)(U32(p + AIM_YAW) + offset);
+    if (stick[0]) observe(SEEN_LATERAL);
     return true;
 }
 
@@ -1396,6 +1436,7 @@ static void root_motion(Cpu *c) {
     uint32_t body = U32(p + BODY_YAW);
     // 73a6f8 reads this basis. The original writer retains root-motion
     // weights, scaling and vertical displacement. Restore before returning.
+    observe(SEEN_ROOT);
     U32(p + BODY_YAW) = basis;
     next_hook(c, ROOT_MOTION);
     U32(p + BODY_YAW) = body;
@@ -1420,6 +1461,7 @@ static void anim_motion_apply(Cpu *c) {
         x + dx != F32(p + 0x40) || z + dz != F32(p + 0x48)) return;
     float mx = 0, mz = 0;
     if (!stationary) {
+        observe(SEEN_ROTATION);
         double radians = angle * (6.283185307179586 / 65536.0);
         double sn = sin(radians), cs = cos(radians);
         mx = (float)(cs * dx + sn * dz);
@@ -1434,7 +1476,7 @@ static void anim_motion_apply(Cpu *c) {
 static void anim_motion(Cpu *c) {
     uint32_t p = c->r[0];
     anim_motion_apply(c);
-    if (p >= 0x08000000u && p <= 0xf0000000u - 0x2510u && !(p & 3) && (U8(p + 0x13cc) & 1)) {
+    if (valid_player(p)) {
         // Fallback for recoil frames where the guest skips AIM_CAMERA as well.
         uint32_t cam = resolve_cam(p);
         if (cam) {
@@ -1474,7 +1516,7 @@ static void muzzle_pos(Cpu *c) {
             if (guest_readable(p + 0x2ee4u, 4) && shot.fire_2ee4) U32(p + 0x2ee4u) = shot.fire_2ee4;
         }
         shot.muzzle_yaw = U16(p + AIM_YAW);
-        if (host && host->log && present && shot.first_input_frame) {
+        if (camera_diagnostics && host && host->log && present && shot.first_input_frame) {
             static uint64_t last_muzzle_log;
             if (last_muzzle_log != shot.start_frame) {
                 last_muzzle_log = shot.start_frame;
@@ -1516,6 +1558,7 @@ static size_t installed;
 
 static DWORD WINAPI install(void *unused) {
     (void)unused;
+    unsigned attempts = 0;
     while (WaitForSingleObject(stop_event, 20) == WAIT_TIMEOUT) {
         int r = sym_resolve_guest_once(host ? host->log : NULL);
         if (r == 0) continue;
@@ -1537,6 +1580,11 @@ static DWORD WINAPI install(void *unused) {
         for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) {
             if (!hooks[i].pc || !lookup(hooks[i].pc)) {
                 all_dispatched = false;
+                if (++attempts == 250) {
+                    host->log("[riseaim/strafe] dispatch unavailable: %s port=%s\n",
+                              hooks[i].name, sym_effective_port());
+                    return 0;
+                }
                 break;
             }
         }
@@ -1555,6 +1603,9 @@ static DWORD WINAPI install(void *unused) {
                       (unsigned)g_riseaim_syms.table_count, (unsigned)SYM_G_COUNT);
             return 0;
         }
+        host->log("[riseaim/strafe] install failed at %s; rolling back\n", hooks[installed].name);
+        while (installed) set_outer(hooks[--installed].pc, 0);
+        if (snap_pc) { set_outer(snap_pc, 0); snap_pc = 0; }
         break;
     }
     host->log("[riseaim/strafe] hooks inactive\n");
@@ -1569,6 +1620,7 @@ void aim_strafe_start(const MhguHost *h, int enabled) {
         h->log("[riseaim/strafe] aim_strafe=0\n");
         return;
     }
+    camera_diagnostics = GetPrivateProfileIntA("RiseAim", "CameraDiagnostics", 0, ini) != 0;
     int degrees = (int)GetPrivateProfileIntA("RiseAim", "aim_snap_cap", 180, ini);
     snap_cap = (degrees <= 0 ? 0 : degrees > 180 ? 180 : degrees) * 182;
     crouch_no_wasd_cam = (int)GetPrivateProfileIntA("RiseAim", "crouch_no_wasd_cam", 1, ini) >= 1 ? 1 : 0;

@@ -92,7 +92,7 @@ typedef void (*fn_itembar_scroll)(int steps);
 typedef void (*fn_host_input_event)(const void *ev);
 typedef void *(*fn_dispatch_lookup)(uint32_t addr);
 typedef uint32_t (*fn_hle_register)(const char *name, void (*fn)(CpuPrefix *));
-typedef int (*fn_fnhook_set_outer)(uint32_t addr, uint32_t detour);
+typedef bool (*fn_fnhook_set_outer)(uint32_t addr, uint32_t detour);
 typedef void (*fn_fnhook_call_next)(CpuPrefix *c, uint32_t addr);
 typedef void (*fn_guest_call)(CpuPrefix *c, uint32_t addr);
 
@@ -221,6 +221,7 @@ static uint32_t read_local_player(void) {
 }
 
 static int hunt_hbg_pad_ready(void) {
+    if (sym_guest_state() != 1) return 0;
     if (!InterlockedCompareExchange(&g_enabled, 0, 0)) return 0;
     if (!p_input_view_context || !p_input_view_weapon) return 0;
     const char *ctx = p_input_view_context();
@@ -1231,7 +1232,7 @@ static void try_install_ammo_hook(void) {
 /* ---- Watcher thread: ini mtime reload + guest ammo hook + R10 polling/retry ---- */
 static DWORD WINAPI reload_wheel_watcher(LPVOID unused) {
     (void)unused;
-    uint64_t next_ini_poll = 0;
+    uint64_t next_ini_poll = 0, next_hook_poll = 0;
     uint64_t prev_fps_tick = 0;
     uint64_t prev_fps_frame = 0;
     int prev_atk_a = keymap_is_down(KM_ATTACK_A);
@@ -1271,15 +1272,20 @@ static DWORD WINAPI reload_wheel_watcher(LPVOID unused) {
             continue;
         }
 
-        if (!g_ammo_hook_installed || !g_ammo_sync_hook_installed ||
+        /* This worker also resolves guest symbols when aim_strafe is off.
+           Do not repeatedly try missing guest handlers every 2 ms. */
+        if (tick >= next_hook_poll && sym_guest_state() >= 0 &&
+            (!g_ammo_hook_installed || !g_ammo_sync_hook_installed ||
             !g_ammo_add_hook_installed || !g_pl_init_hook_installed ||
             !g_art_hook_installed ||
             (InterlockedCompareExchange(&g_preview_syms_state, 0, 0) >= 0 &&
              (!g_item_bar_hook_installed || !g_hud_item_exp_installed ||
               !g_hud_item_cmp_installed || !g_hud_ammo_exp_installed ||
-              !g_hud_ammo_cmp_installed))) {
+              !g_hud_ammo_cmp_installed)))) {
             try_install_ammo_hook();
+            next_hook_poll = tick + (sym_guest_state() == 0 ? 20ull : 1000ull);
         }
+        if (sym_guest_state() != 1) continue;
 
         uint32_t pl = read_local_player();
         const char *ctx = p_input_view_context ? p_input_view_context() : NULL;
@@ -1391,11 +1397,15 @@ void reload_wheel_stop(void) {
     InterlockedExchange(&g_pad_art_req, 0);
     preview_clear_state();
     if (g_thread) {
-        WaitForSingleObject(g_thread, 1500);
+        WaitForSingleObject(g_thread, INFINITE);
         CloseHandle(g_thread);
         g_thread = NULL;
     }
     if (p_fnhook_set_outer) {
+        if (InterlockedExchange(&g_ammo_hook_installed, 0)) p_fnhook_set_outer(FN_AMMO_BAR, 0);
+        if (InterlockedExchange(&g_ammo_sync_hook_installed, 0)) p_fnhook_set_outer(FN_AMMO_SYNC, 0);
+        if (InterlockedExchange(&g_ammo_add_hook_installed, 0)) p_fnhook_set_outer(FN_AMMO_ADD, 0);
+        if (InterlockedExchange(&g_pl_init_hook_installed, 0)) p_fnhook_set_outer(FN_PLAYER_INIT, 0);
         if (InterlockedExchange(&g_art_hook_installed, 0)) p_fnhook_set_outer(FN_ART_HOOK, 0);
         if (InterlockedExchange(&g_item_bar_hook_installed, 0) && g_fn_item_bar)
             p_fnhook_set_outer(g_fn_item_bar, 0);

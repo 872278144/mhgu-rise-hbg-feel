@@ -113,6 +113,8 @@ extern RiseAimGuestSyms g_riseaim_syms;
 extern RiseAimMousecamBind g_riseaim_mousecam;
 
 /* Port version policy & host export validation */
+typedef const char *(*SymNameFn)(int);
+bool sym_check_input_layout(SymNameFn action, SymNameFn weapon, SymLogFn log_fn);
 bool sym_is_known_port(const char *ver);
 bool sym_init_port(const char *host_port_version, const char *ini_path, SymLogFn log_fn);
 const char *sym_effective_port(void);

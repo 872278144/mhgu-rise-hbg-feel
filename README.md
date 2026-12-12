@@ -1,6 +1,40 @@
-# 崛起重弩手感mod（v1.1.6）
+# 崛起重弩手感 mod · v1.1.7
 
-为 `MHGURecomp 0.20.3 ~ 0.21.1` 移植版重弩（HBG）提供接近《怪物猎人：崛起》的键鼠与手柄操作手感，内置 **Xbox / Switch Pro / PS4 三手柄自动识别与手动切换布局**、**轻点 LB 原生视角回正/锁定怪物回正**、**切弹/切道具原生预览气泡与切换音效**、手柄键位自定义、**三档手柄右摇杆灵敏度调节**、**原生狩技直通投递（无需开启 `HunterArtKeys=1`）** 与诊断导出。
+适用于 **Windows x64 的 MHGURecomp 0.20.3 至 0.22.2**。键鼠和手柄共用一份 `riseaim.dll`，支持 Xbox、Switch Pro 和 PS4 布局、游戏内改键与三档摇杆灵敏度。
+
+[下载安装包](https://github.com/872278144/mhgu-rise-hbg-feel/releases/download/v1.1.7/MHGU-RiseHBGFeel-v1.1.7.zip) · [更新日志](package/更新日志.md) · [构建与新版检查](docs/BUILD.md) · [English](package/README_EN.md)
+
+## 这次更新
+
+- **瞄准横移**　修正部分瞄准模式下横向输入被忽略的问题。按角色当前的瞄准行走状态和实际移动输入计算方向，保留准星朝向。修正镜头更新计数器的识别。
+- **瞄准时的性能**　默认关闭定时镜头日志和额外采样。同一帧内复用已通过的内存区域检查，减少设置复制和线程等待。模拟中重复 10,000 帧相同动作，区域查询从 310,000 次降至 20,000 次。此数据只衡量调用次数，实际帧率需在游戏内测量。
+- **版本识别**　新增 0.21.2 至 0.22.2。启动时自动识别版本，检查输入布局和函数接口。未列出的版本只有在 24 项核心特征都能唯一解析时才会启用依赖它们的功能。新版变化较大时，部分功能可能停用，需要更新模组。不会联网下载或自行替换 DLL。
+- **验证范围**　已静态检查上游的 19 个 Windows 发布包和对应版本源码，包含 0.22.1 与 0.22.2。已用模拟宿主加载本版 DLL，测试移动逻辑、异常处理与退出。**v1.1.7 尚未在游戏内实测。**
+
+## 安装与升级
+
+1. 完全退出游戏，建议先备份已有的 `engine_modules\riseaim`。
+2. 解压下载的安装包，将**内含 `安装.bat` 的文件夹**放到 `mhgurecomp.exe` 旁边。打开文件夹，双击 `安装.bat`。升级会保留已有的 `rise_aim.ini`、其他模块和游戏主配置。
+3. 启动游戏，查看根目录的 `log.txt`。确认有 `[riseaim] v1.1.7` 和 `[engine modules] riseaim: loaded`。启用横移时还应出现 `[riseaim/strafe] installed aim_strafe=1`。
+
+也可以手动将 `riseaim.dll` 放入游戏目录下的 `engine_modules\riseaim\`，首次安装时一并复制 `rise_aim.ini`，并在 `engine_modules\enabled.txt` 中单独加一行 `riseaim`。升级时只替换 DLL 即可。
+
+## 核对瞄准横移与帧率
+
+- 在离线任务中使用重弩，站在平地上。按住鼠标右键，依次按 A、D、松手、再反向移动。手柄用 LT 加左摇杆左右移动。观察人物是否左右平移、准星是否保持原朝向、松开移动后是否停止。再试一次原有改键和空弹自动装填。
+- 固定相同场景、视角、画质和帧率上限，各测 30 秒的站立、原地瞄准、瞄准横移。把 `[RiseAim]` 的 `Enabled` 设为 `0` 并重启，重复同样操作作对照。结束后改回 `1`。对照期间保持 `CameraDiagnostics=0`、`trace_on_jump=0`、`trace_always=0`。
+- 如果只有横移没生效，先确认 `Enabled=1`、`ProbeOnly=0`、`aim_strafe=1`，去掉旧的 `port_version_override` 并重启。复现后按 Insert，进入本模组设置并选择「导出诊断」。打开模块目录下的 `riseaim_diag.txt`，找到 `[Aimed movement]`。
+
+| 诊断字段 | 含义 |
+|---|---|
+| `guest_state=1` | 核心地址就绪。0 表示仍在等待，-1 表示校验失败 |
+| `aim_strafe_active=1` | 横移功能已加载 |
+| `camera_counters=1` | 已识别两项镜头计数器 |
+| `aim_seen=1`、`walk_seen=1` | 本次启动后已看到瞄准和符合条件的瞄准行走 |
+| `lateral_basis_seen=1` | 收到有效横向输入并计算了移动方向 |
+| `root_basis_seen=1`、`animation_rotated=1` | 对应的移动或动画调整已运行。不同动作可能只经过其中一条路径 |
+
+如需反馈，提供移植版版本号、键鼠或手柄、上述两行状态和帧率对照即可。请勿公开完整诊断文件、用户名、个人路径或存档。需要短时记录镜头日志时，可在 `[RiseAim]` 中设 `CameraDiagnostics=1` 并重启，排查完再关闭。
 
 ---
 
@@ -56,7 +90,7 @@
 
 ### 5. 兼容性、狩技直通与手柄三档灵敏度（v1.1.4 ~ v1.1.5）
 
-- **支持 MHGURecomp 0.20.3 ~ 0.21.1**：运行时 ARM32/PE 签名扫描解析 24 个 guest 地址（日志 `[riseaim/sym] port=… exports_ok=1`），未知版本自动尝试签名扫描兜底。
+- 前几个版本引入了运行时版本检测和签名解析。
 - **无视游戏「操作类型」**：任务内持重弩一律按 mod 14 项崛起键位生效，不受操作类型 1/2/3 影响，绝不双触发。
 - **狩技原生直通投递（`art_delivery=native`）**：默认 `HunterArtKeys=0` 直接生效（无需改 `mhgurecomp.ini`）；支持冷却/忙碌不吞条、未装备狩技菜单与日志提示（注：MHGU 狩技槽位数由狩猎风格决定：强袭/炼金 3 槽、公会 2 槽、勇气/武士道/空战 1 槽）。
 - **蹲射选弹确认修复**：蹲射选弹弹窗自动放行物理 `B` 确认弹药（含 `pad_crouch=B` 与自定义组合如 `Y+B`），确认后 `B` 正常退出蹲射。
@@ -105,26 +139,9 @@
 
 ---
 
-## 安装方法
-
-**方式一（推荐，双击就行）**：把整个「崛起重弩手感mod」文件夹放进游戏根目录（和 `mhgurecomp.exe` 同一层），双击里面的 `安装.bat`，它会自动复制文件并把 `riseaim` 写进 `engine_modules\enabled.txt`。
-
-**方式二（手动）**：
-
-1. **关闭游戏**（确保 `mhgurecomp.exe` 未在运行）。
-2. 将本压缩包解压后的 `engine_modules` 文件夹，**直接复制到游戏根目录并选择覆盖合并**（例如 `E:\MHGU-PC\Windows-MHGURecomp\`，使 `riseaim.dll` 与 `rise_aim.ini` 位于 `<游戏目录>\engine_modules\riseaim\`）。
-3. 检查 `<游戏目录>\engine_modules\enabled.txt`：
-   - 确保文件内包含单独一行 `riseaim`。
-   - 若该文件不存在，请新建并在其中写入一行 `riseaim`；若里面已有其他模块名称，请另起一行追加 `riseaim`，**不要覆盖原有内容**。
-4. 启动游戏即可。可在游戏根目录 `log.txt` 中看到以下两行日志确认生效：
-   - `[riseaim] v1.1.6 ...`
-   - `[engine modules] riseaim: loaded ...`
-
----
-
 ## 卸载方法
 
-关闭游戏后，直接删除 `<游戏目录>\engine_modules\riseaim` 整个文件夹即可（详细三步见 [卸载.md](卸载.md)）。
+关闭游戏后，直接删除 `<游戏目录>\engine_modules\riseaim` 整个文件夹即可（详细三步见 [卸载.md](package/卸载.md)）。
 
 ---
 
@@ -133,7 +150,7 @@
 - **只针对重弩**：切为其他武器时模组会自动保持静默，不改变原版操作手感。
 - **不改游戏本体文件**：不会替换或修改任何游戏本体可执行文件与资源包。
 - **不改 `mhgurecomp.ini`**：安装、运行、改键和卸载均不会改动游戏主配置文件。
-- 支持 `MHGURecomp 0.20.3 ~ 0.21.1`（实测通过）；未来新版本会自动尝试签名扫描解析。
+- v1.1.7 的验证范围与实机检查方法见本文开头。
 
 ---
 
@@ -144,10 +161,10 @@
 1. `<游戏目录>\engine_modules\riseaim\` 目录下同时存在 `riseaim.dll` 和 `rise_aim.ini`。
 2. `<游戏目录>\engine_modules\enabled.txt` 中已有单独一行 `riseaim`。
 3. 检查 `<游戏目录>\engine_modules\riseaim\rise_aim.ini` 中 `Enabled=1` 且 `ProbeOnly=0`。
-4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.6`、`art_delivery=native` 与 `[engine modules] riseaim: loaded`。
+4. 查看游戏根目录 `log.txt`，确认出现 `[riseaim] v1.1.7`、`art_delivery=native` 与 `[engine modules] riseaim: loaded`。
 
 **Q：会和 `GUWheelCursor` 或其他 Forge/romfs mod 冲突吗？**
-不会。本模组通过引擎模块目录独立加载，不占用或覆盖 Forge mod 文件，可与 `GUWheelCursor` 等共存。
+本模组独立加载，不覆盖 Forge 文件。若其他模组也改变输入或镜头，建议单独启用本模组做对照。
 
 **Q：如何临时关闭而不删除文件？**
 打开 `<游戏目录>\engine_modules\riseaim\rise_aim.ini`，将 `Enabled=1` 改为 `Enabled=0`，保存后重启游戏即可。

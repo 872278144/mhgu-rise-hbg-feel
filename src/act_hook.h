@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Mirrors of runtime/actions.h (checked by tests/test_act_hook.c).
+// Mirrors of runtime/actions.h (checked by tools/check_ports.py).
 #define ACTHOOK_DODGE         0
 #define ACTHOOK_DASH          1
 #define ACTHOOK_ATTACK_X      2
@@ -48,7 +48,7 @@
 #define ACTHOOK_STRIP_PAD_DRAW \
     ((1ull << ACTHOOK_ATTACK_A) | (1ull << ACTHOOK_INTERACT) | (1ull << ACTHOOK_OPEN_TALK))
 
-// Mirror of ActHost in runtime/actions.h (checked by tests/test_act_hook.c).
+// Mirror of ActHost in runtime/actions.h (checked by tools/check_ports.py).
 typedef struct ActHookHost {
     void *user;
     bool (*held)(void *user, int code);

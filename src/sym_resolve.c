@@ -1,4 +1,5 @@
 #include "sym_resolve.h"
+#include "act_hook.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -52,17 +53,16 @@ static volatile LONG g_guest_state = 0; /* 0 = pending, 1 = ok, -1 = failed */
 
 static const char *const k_known_ports[] = {
     "0.20.3", "0.20.4", "0.20.5", "0.20.6", "0.20.7",
-    "0.20.8", "0.20.9", "0.21.0", "0.21.1"
+    "0.20.8", "0.20.9", "0.21.0", "0.21.1", "0.21.2",
+    "0.21.3", "0.21.4", "0.21.5", "0.21.6", "0.21.7", "0.21.8",
+    "0.22.0", "0.22.1", "0.22.2"
 };
 
 bool sym_is_known_port(const char *ver) {
     if (!ver || !ver[0]) return false;
     for (size_t i = 0; i < sizeof(k_known_ports) / sizeof(k_known_ports[0]); i++) {
-        size_t len = strlen(k_known_ports[i]);
-        if (strncmp(ver, k_known_ports[i], len) == 0 &&
-            (ver[len] == '\0' || ver[len] == '-')) {
-            return true;
-        }
+        /* A commit after a tag is not the release itself. */
+        if (strcmp(ver, k_known_ports[i]) == 0) return true;
     }
     return false;
 }
@@ -84,6 +84,48 @@ void sym_reset_for_test(void) {
     ReleaseSRWLockExclusive(&g_sym_lock);
 }
 
+/* New actions may be appended, but reordering existing bits or changing
+ * the number of weapon variants would corrupt the ActSnap prefix. */
+bool sym_check_input_layout(SymNameFn action, SymNameFn weapon, SymLogFn log_fn) {
+    static const struct { int id; const char *name; } expected[] = {
+        {ACTHOOK_DODGE, "Dodge"}, {ACTHOOK_DASH, "Dash"},
+        {ACTHOOK_ATTACK_X, "AttackX"}, {ACTHOOK_ATTACK_A, "AttackA"},
+        {ACTHOOK_ITEM_USE, "ItemUse"}, {ACTHOOK_CHORD_XA, "ChordXA"},
+        {ACTHOOK_MENU_CONFIRM, "MenuConfirm"}, {ACTHOOK_MENU_CANCEL, "MenuCancel"},
+        {ACTHOOK_INTERACT, "Interact"}, {ACTHOOK_FIELD_L, "FieldL"},
+        {ACTHOOK_FIELD_ZL, "FieldZL"}, {ACTHOOK_FIELD_ZR, "FieldZR"},
+        {ACTHOOK_CROSS_UP, "CrossUp"}, {ACTHOOK_CROSS_DOWN, "CrossDown"},
+        {ACTHOOK_CROSS_LEFT, "CrossLeft"}, {ACTHOOK_CROSS_RIGHT, "CrossRight"},
+        {ACTHOOK_FIELD_L3, "FieldL3"}, {ACTHOOK_FIELD_R3, "FieldR3"},
+        {ACTHOOK_PAUSE, "Pause"}, {ACTHOOK_MAP, "Map"},
+        {ACTHOOK_WEAPON_R, "WeaponR"}, {ACTHOOK_CROUCH, "Crouch"},
+        {ACTHOOK_ITEMBAR_RIGHT, "ItemBarRight"}, {ACTHOOK_ITEMBAR_LEFT, "ItemBarLeft"},
+        {ACTHOOK_TOWN_INTERACT, "TownInteract"}, {ACTHOOK_TOWN_CANCEL, "TownCancel"},
+        {ACTHOOK_ART1, "HunterArt1"}, {ACTHOOK_ART2, "HunterArt2"},
+        {ACTHOOK_ART3, "HunterArt3"}, {ACTHOOK_OPEN_TALK, "OpenTalk"}
+    };
+    if (action && weapon) {
+        const char *hbg = weapon(ACTHOOK_HBG_VAR - 1);
+        const char *last = weapon(ACTHOOK_VARS - 2);
+        const char *extra = weapon(ACTHOOK_VARS - 1);
+        const char *overflow = action(64);
+        if (hbg && !strcmp(hbg, "HBG") && last && !strcmp(last, "Prowler") && extra && !extra[0] &&
+            overflow && !overflow[0]) {
+            for (size_t i = 0; i < sizeof expected / sizeof *expected; ++i) {
+                const char *actual = action(expected[i].id);
+                if (!actual || strcmp(actual, expected[i].name)) {
+                    if (log_fn) log_fn("[riseaim/sym] incompatible action id=%d expected=%s\n",
+                                       expected[i].id, expected[i].name);
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+    if (log_fn) log_fn("[riseaim/sym] incompatible host input layout or missing name exports\n");
+    return false;
+}
+
 bool sym_init_port(const char *host_port_version, const char *ini_path, SymLogFn log_fn) {
     const char *raw = (host_port_version && host_port_version[0]) ? host_port_version : "unknown";
     char ov[64] = "";
@@ -101,12 +143,15 @@ bool sym_init_port(const char *host_port_version, const char *ini_path, SymLogFn
     } else {
         snprintf(g_effective_port, sizeof(g_effective_port), "%s", raw);
     }
-    g_port_known = sym_is_known_port(g_effective_port);
+    /* A diagnostic override must never turn an untested binary into a trusted one. */
+    g_port_known = sym_is_known_port(raw) && strcmp(raw, g_effective_port) == 0;
     InterlockedExchange(&g_guest_state, 0);
 
     HMODULE exe = GetModuleHandleA(NULL);
     static const char *const k_req_exports[] = {
         "input_view_weapon",
+        "input_view_context",
+        "guest_call",
         "dispatch_lookup",
         "hle_register",
         "fnhook_set_outer",
@@ -125,10 +170,14 @@ bool sym_init_port(const char *host_port_version, const char *ini_path, SymLogFn
         }
     }
 
+    if (exports_ok) {
+        exports_ok = sym_check_input_layout((SymNameFn)GetProcAddress(exe, "act_name"),
+                                            (SymNameFn)GetProcAddress(exe, "act_weapon_name"), log_fn);
+    }
     g_port_accepted = exports_ok;
     if (log_fn) {
         if (g_port_known) {
-            log_fn("[riseaim/sym] port=%s known=1 whitelist=0.20.3..0.21.1 exports_ok=%d\n",
+            log_fn("[riseaim/sym] port=%s known=1 profile=0.20.3..0.22.2 exports_ok=%d\n",
                    g_effective_port, exports_ok ? 1 : 0);
         } else {
             log_fn("[riseaim/sym] port=%s known=0 (unknown port, attempting signature scan) exports_ok=%d\n",
@@ -299,7 +348,7 @@ static uint32_t *sym_field_ptr(RiseAimGuestSyms *s, SymGuestId id) {
 static bool read_buf_u32(const uint8_t *buf, uint32_t base, uint32_t size, uint32_t va, uint32_t *out) {
     if (!buf || va < base) return false;
     uint32_t off = va - base;
-    if (off + 4u > size || (off & 3u) != 0u) return false;
+    if (size < 4u || off > size - 4u || (off & 3u) != 0u) return false;
     memcpy(out, buf + off, 4u);
     return true;
 }
@@ -344,7 +393,8 @@ int sym_scan_guest_buffers(const uint8_t *text_buf, uint32_t text_base, uint32_t
     out->sig_count = 0;
     out->table_count = 0;
     out->fail_count = 0;
-    bool use_0211_table = port_ver && strncmp(port_ver, "0.21.", 5) == 0;
+    /* 0.21 and 0.22 target the same MHGU 1.4.0 layout. */
+    bool use_0211_table = port_ver && strncmp(port_ver, "0.20.", 5) != 0;
 
     for (int s = 0; s < SYM_G_COUNT; s++) {
         const GuestSigSpec *sp = &k_guest_sigs[s];
@@ -363,11 +413,15 @@ int sym_scan_guest_buffers(const uint8_t *text_buf, uint32_t text_base, uint32_t
                     if (read_buf_u32(text_buf, text_base, text_size, site + 8u + imm12, &rel)) {
                         uint32_t slot = site + sp->pc_off + 8u + rel;
                         if (sp->kind == GSIG_PCREL_SLOT) {
-                            resolved = slot;
-                            src = SYM_SRC_SIG;
+                            uint32_t ignored;
+                            if (!(slot & 3u) && read_buf_u32(data_buf, data_base, data_size, slot, &ignored)) {
+                                resolved = slot;
+                                src = SYM_SRC_SIG;
+                            }
                         } else {
                             uint32_t target = 0u;
-                            if (read_buf_u32(data_buf, data_base, data_size, slot, &target) &&
+                            if (!(slot & 3u) && read_buf_u32(data_buf, data_base, data_size, slot, &target) &&
+                                !(target & 3u) &&
                                 target >= 0x0192F000u && target < 0x04000000u) {
                                 resolved = target;
                                 src = SYM_SRC_SIG;
@@ -536,24 +590,33 @@ static const MousecamBuildEntry k_mousecam_builds[] = {
     {
         0x6B07468Du, 0x02A28000u, "0.20.3",
         0x0095E8C8u, 0x00DBA490u, 0x00DBA494u, 0x00DBA498u,
-        0x00DBA4A8u, 0x00DBA4B8u, 0x00DBA4C0u, 0x000F05D0u, 0x000F0850u
+        0x00DBA4A8u, 0x00DBA4B8u, 0x00DBA4A4u, 0x000F05D0u, 0x000F0850u
     },
     {
         0x6B0F07B6u, 0x02A44000u, "0.21.1",
         0x00914920u, 0x00D72280u, 0x00D72284u, 0x00D72288u,
-        0x00D72298u, 0x00D722A8u, 0x00D722B0u, 0x000F6110u, 0x000F6390u
+        0x00D72298u, 0x00D722A8u, 0x00D72294u, 0x000F6110u, 0x000F6390u
     },
 };
 
-static const unsigned char *find_bytes(const unsigned char *hay, size_t hlen,
+static const unsigned char *find_unique_bytes(const unsigned char *hay, size_t hlen,
                                        const unsigned char *needle, size_t nlen) {
     if (!hay || !needle || !nlen || hlen < nlen) return NULL;
+    const unsigned char *found = NULL;
     for (size_t i = 0; i + nlen <= hlen; i++) {
         if (hay[i] == needle[0] && memcmp(hay + i, needle, nlen) == 0) {
-            return hay + i;
+            if (found) return NULL;
+            found = hay + i;
         }
     }
-    return NULL;
+    return found;
+}
+
+static bool host_data_word(HMODULE exe, const volatile void *p) {
+    MEMORY_BASIC_INFORMATION m;
+    if (!p || ((uintptr_t)p & 3u) || !VirtualQuery((const void *)p, &m, sizeof m)) return false;
+    return m.AllocationBase == exe && m.State == MEM_COMMIT && m.Type == MEM_IMAGE &&
+           !(m.Protect & PAGE_GUARD) && (m.Protect & (PAGE_READWRITE | PAGE_WRITECOPY)) != 0;
 }
 
 bool sym_bind_mousecam(HMODULE exe, SymLogFn log_fn) {
@@ -615,8 +678,8 @@ bool sym_bind_mousecam(HMODULE exe, SymLogFn log_fn) {
     if (fn_add && fn_add >= text_start && fn_add + 0x1000 <= text_end) {
         static const unsigned char k_tt_head[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57};
         static const unsigned char k_pt_head[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30};
-        const unsigned char *tt = find_bytes(fn_add, 0x0E00, k_tt_head, sizeof(k_tt_head));
-        const unsigned char *pt = find_bytes(fn_add, 0x1000, k_pt_head, sizeof(k_pt_head));
+        const unsigned char *tt = find_unique_bytes(fn_add, 0x0E00, k_tt_head, sizeof(k_tt_head));
+        const unsigned char *pt = find_unique_bytes(fn_add, 0x1000, k_pt_head, sizeof(k_pt_head));
         if (tt) {
             b.take_turn = (SymHostTakeTurn)(void *)tt;
             if (fn_smooth && tt + 0x240 <= text_end) {
@@ -641,56 +704,41 @@ bool sym_bind_mousecam(HMODULE exe, SymLogFn log_fn) {
         if (pt) b.aim_pitch_turn = (SymHostAimPitchTurn)(void *)pt;
     }
 
-    /* 4. Signature-extract g_stick_runs & g_aimcam_runs via mousecam_init's 1st & 2nd HLE handlers */
+    /* Follow AIM_CAMERA's own registration. The second handler is AIM_TURN,
+       whose private last_runs is NOT the counter used by camera_stick. */
     if (fn_init && fn_hler && fn_init >= text_start && fn_init + 160 <= text_end) {
-        const unsigned char *handlers[3] = {NULL, NULL, NULL};
-        int nh = 0;
-        const unsigned char *last_lea = NULL;
-        for (size_t i = 0; i + 7 <= 160 && nh < 3; i++) {
-            if (fn_init[i] == 0x48 && fn_init[i + 1] == 0x8D && (fn_init[i + 2] & 0xC7) == 0x05) {
-                int32_t disp = 0;
-                memcpy(&disp, fn_init + i + 3, 4);
-                const unsigned char *tgt = fn_init + i + 7 + disp;
-                if (tgt >= text_start && tgt < text_end) last_lea = tgt;
-                i += 6;
-            } else if (fn_init[i] == 0xE8) {
-                int32_t rel = 0;
-                memcpy(&rel, fn_init + i + 1, 4);
-                if (fn_init + i + 5 + rel == fn_hler && last_lea) {
-                    handlers[nh++] = last_lea;
-                    last_lea = NULL;
-                }
-                i += 4;
-            }
-        }
-        /* handlers[1] is aim_camera hook: reads g_stick_runs and stores g_aimcam_runs */
-        if (nh >= 2 && handlers[1] && handlers[1] + 0x160 <= text_end) {
-            const unsigned char *ac = handlers[1];
-            for (size_t i = 0; i + 12 <= 0x160; i++) {
-                /* mov eax, [rip+stick_runs] (8b 05 ...) followed soon by mov [rip+aimcam_runs], eax (89 05 ...) */
-                if (ac[i] == 0x8B && (ac[i + 1] & 0xC7) == 0x05) {
-                    int32_t d1 = 0;
-                    memcpy(&d1, ac + i + 2, 4);
-                    volatile uint32_t *p1 = (volatile uint32_t *)(void *)(ac + i + 6 + d1);
-                    if (b.raw_x && (uintptr_t)p1 > (uintptr_t)b.raw_x && (uintptr_t)p1 < (uintptr_t)b.raw_x + 0x40u) {
-                        /* Look ahead up to 16 bytes for store of same reg into g_aimcam_runs */
-                        for (size_t j = 6; j + 6 <= 24 && i + j + 6 <= 0x160; j++) {
-                            if (ac[i + j] == 0x89 && (ac[i + j + 1] & 0xC7) == 0x05 &&
-                                ((ac[i + j + 1] >> 3) & 7) == ((ac[i + 1] >> 3) & 7)) {
-                                int32_t d2 = 0;
-                                memcpy(&d2, ac + i + j + 2, 4);
-                                volatile uint32_t *p2 = (volatile uint32_t *)(void *)(ac + i + j + 6 + d2);
-                                if ((uintptr_t)p2 > (uintptr_t)p1 && (uintptr_t)p2 < (uintptr_t)b.raw_x + 0x50u) {
-                                    b.stick_runs = p1;
-                                    b.aimcam_runs = p2;
-                                    break;
-                                }
-                            }
-                        }
-                        if (b.stick_runs && b.aimcam_runs) break;
-                    }
+        for (size_t i = 0; i + 17 <= 160; ++i) {
+            const unsigned char *site = fn_init + i;
+            if (site[0] != 0x48 || site[1] != 0x8d || site[2] != 0x15 ||
+                site[7] != 0xe8 || site[12] != 0xb9) continue;
+            int32_t handler_disp, call_disp;
+            uint32_t guest;
+            memcpy(&handler_disp, site + 3, 4);
+            memcpy(&call_disp, site + 8, 4);
+            memcpy(&guest, site + 13, 4);
+            if (site + 12 + call_disp != fn_hler ||
+                guest != k_guest_sigs[SYM_G_AIM_CAMERA].table_addr_0211) continue;
+            const unsigned char *ac = site + 7 + handler_disp;
+            if (ac < text_start || ac + 48 > text_end) continue;
+            for (size_t j = 0; j + 12 <= 48; ++j) {
+                /* g_aimcam_runs = g_stick_runs via a single register.
+                   The two counters may be adjacent in either order. */
+                if (ac[j] != 0x8b || (ac[j + 1] & 0xc7) != 5 ||
+                    ac[j + 6] != 0x89 || ac[j + 7] != ac[j + 1]) continue;
+                int32_t src_disp, dst_disp;
+                memcpy(&src_disp, ac + j + 2, 4);
+                memcpy(&dst_disp, ac + j + 8, 4);
+                uintptr_t src = (uintptr_t)(ac + j + 6 + src_disp);
+                uintptr_t dst = (uintptr_t)(ac + j + 12 + dst_disp);
+                uintptr_t raw = (uintptr_t)b.raw_x;
+                if (raw && src >= raw + 12 && src < raw + 0x40 &&
+                    dst >= raw + 12 && dst < raw + 0x40 && (src + 4 == dst || dst + 4 == src)) {
+                    b.stick_runs = (volatile uint32_t *)src;
+                    b.aimcam_runs = (volatile uint32_t *)dst;
+                    break;
                 }
             }
+            break;
         }
     }
 
@@ -723,7 +771,19 @@ bool sym_bind_mousecam(HMODULE exe, SymLogFn log_fn) {
         if (!used_sig) b.src = match->label;
     }
 
-    /* Even if take_turn wasn't found on an unknown future build, bind raw_x/raw_y + fallback math */
+    if (!host_data_word(exe, b.stick_runs) || !host_data_word(exe, b.aimcam_runs))
+        b.stick_runs = b.aimcam_runs = NULL;
+    if (!host_data_word(exe, b.cam_ptr)) b.cam_ptr = NULL;
+    if (!host_data_word(exe, b.trail_x)) b.trail_x = NULL;
+    if (!host_data_word(exe, b.raw_x) || !host_data_word(exe, b.raw_y) || b.raw_x == b.raw_y)
+        b.raw_x = b.raw_y = NULL;
+    if (!b.stick_runs || !b.cam_ptr || !b.take_turn || !b.aim_pitch_turn || !b.trail_x) {
+        if (!g_port_known) {
+            if (log_fn) log_fn("[riseaim/sym] incomplete camera layout, skipping mouse queue access\n");
+            return false;
+        }
+        b.src = "sig_partial";
+    }
     if (b.raw_x && b.raw_y) {
         b.bound = true;
         if (!b.src) b.src = "sig_partial";

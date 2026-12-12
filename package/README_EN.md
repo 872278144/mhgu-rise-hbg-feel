@@ -1,6 +1,25 @@
-# Rise HBG Feel Mod (v1.1.6)
+# Rise HBG Feel Mod (v1.1.7)
 
-Gives keyboard + mouse and gamepad Heavy Bowgun (HBG) controls in **MHGURecomp 0.20.3 ~ 0.21.1** a feel close to *Monster Hunter Rise*, with **Xbox / Switch Pro / PS4 automatic controller detection & manual layout switching**, **LB short-tap native camera reset / lock-on monster snap**, **native ammo/item switch preview bubble & sound effect**, full gamepad takeover across in-game Control Types 1/2/3, native Hunter Art delivery (`art_delivery=native`, works out-of-the-box with stock `HunterArtKeys=0`), and a built-in in-game gamepad keybind & 3-tier sensitivity settings page.
+Keyboard, mouse and gamepad controls for Heavy Bowgun in **MHGURecomp 0.20.3 through 0.22.2 on Windows x64**. One DLL covers Xbox, Switch Pro and PS4 layouts, in-game bindings and three sensitivity settings.
+
+## Changes and test coverage
+
+- Corrected the camera counter binding and a condition that skipped sideways movement in some aiming modes. Reduced repeated memory queries, configuration copies and periodic camera logging.
+- Checked 19 upstream Windows archives and their source tags, including 0.22.1 and 0.22.2. Tested the release DLL in a simulated host. **Gameplay and real frame rates have not been tested for this release.**
+- New versions are detected at startup. The module checks input definitions and host interfaces. Unknown versions must resolve all 24 core signatures uniquely before guest-dependent features can run. Incompatible changes may require an update. The module does not download code.
+
+## Installation and upgrades
+
+1. Close the game and back up the existing `engine_modules\riseaim` folder.
+2. Extract the release zip. Place the folder containing `安装.bat` next to `mhgurecomp.exe` and run that batch file. It preserves your current INI and other enabled modules.
+3. For manual upgrades replace only `engine_modules\riseaim\riseaim.dll`. For a fresh manual install also copy `rise_aim.ini` and add a separate `riseaim` line to `engine_modules\enabled.txt`.
+4. Check `log.txt` for `[riseaim] v1.1.7`, `[engine modules] riseaim: loaded` and `[riseaim/strafe] installed aim_strafe=1`.
+
+## Checking aim and frame rate
+
+In an offline quest, hold right mouse and alternate A/D, or hold LT and move the left stick sideways. Check the reticle while starting, reversing and stopping. Compare standing, aiming and lateral movement for 30 seconds each with identical settings. Repeat after setting `Enabled=0` and restarting. Then re-enable the module.
+
+Keep `CameraDiagnostics=0` and both trace settings off during comparisons. If strafing fails, check `Enabled=1`, `ProbeOnly=0`, `aim_strafe=1` and remove any version override. Reproduce the issue, then use Insert → Export Diag. Under `[Aimed movement]` in `riseaim_diag.txt`, look for `guest_state=1 aim_strafe_active=1 camera_counters=1`. The next line records whether the module saw aiming, aimed walking, a sideways movement basis and either motion path since launch. Share just those two lines, the port version, input device and frame rate comparison. Keep full logs and paths private.
 
 ---
 
@@ -88,22 +107,11 @@ Gamepad customization is stored in `engine_modules/riseaim/rise_aim.ini` (`[Game
 11. **No more camera jump while aim-strafing** — analog stick dips below the game's ~49% threshold no longer drop out of aim, and every aimed action keeps the camera heading (no 90–115° snap when pushing the stick again).
 12. **Right stick turns the view in crouch fire** — proportional to stick deflection (Valor crouch fire, LT aim, third person). Left stick / WASD still do not turn the view.
 13. **Camera is free right after every shot** — the ~0.4–0.8 s post-shot camera lock is gone for mouse and right stick (including crouch fire). Recoil animation and strength are unchanged; the bullet still goes where the reticle was at the moment you fired.
-14. **Multi-version MHGURecomp support (0.20.3 ~ 0.21.1)** — runtime ARM32 & PE signature scanning replaces hardcoded addresses and version lockouts, resolving guest symbols, mousecam internals, and cimgui thunks across `0.20.3 ~ 0.21.1` (with automatic best-effort resolution for newer releases).
+14. **Multi-version support** — see the compatibility checks above.
 15. **Control Type 1/2/3 takeover + strict quest/chat gating + recovery tools** — unified Rise HBG controls across all in-game Control Types without double-triggers, `taken=0` in town/hub/menus/chat, automatic `ini_version=3` migration, and in-menu `Reset` / `Clear INI` / `Export Diag`.
-
----
-
-## Installation
-
-1. **Close the game** (`mhgurecomp.exe` must not be running).
-2. Copy the `engine_modules` folder from this archive into the **game root** and merge/overwrite (or run `安装.bat`).
-3. Ensure `<game>\engine_modules\enabled.txt` contains a line reading `riseaim`.
-4. Launch the game. Confirm in `<game>\log.txt`:
-   - `[riseaim] v1.1.6 ...`
-   - `[engine modules] riseaim: loaded ...`
 
 ---
 
 ## Uninstallation
 
-Close the game and delete `<game>\engine_modules\riseaim`. Nothing else is modified.
+Close the game and delete `<game>\engine_modules\riseaim`. Remove the line for this module from `engine_modules\enabled.txt`. Keep the entries for other modules.

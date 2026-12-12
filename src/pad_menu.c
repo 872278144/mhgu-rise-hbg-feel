@@ -1,3 +1,4 @@
+#include "version.h"
 #include "pad_menu.h"
 #include "pad_config.h"
 #include "sym_resolve.h"
@@ -85,9 +86,7 @@ static fn_igSetNextWindowSize p_igSetNextWindowSize;
 static fn_igSetNextWindowFocus p_igSetNextWindowFocus;
 static fn_igText p_igText;
 static fn_igTextColored p_igTextColored;
-static fn_igTextWrapped p_igTextWrapped;
 static fn_igSeparator p_igSeparator;
-static fn_igSeparatorText p_igSeparatorText;
 static fn_igSameLine p_igSameLine;
 static fn_igSpacing p_igSpacing;
 static fn_igButton p_igButton;
@@ -896,7 +895,7 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
         pushed_outer = 1;
     }
 
-    p_igTextColored(col_title, "崛起重弩手感 Mod v1.1.6 · 手柄自定义键位（接管制 · 仅任务内持重弩生效 · art_delivery=%s）",
+    p_igTextColored(col_title, "崛起重弩手感 Mod " RISEAIM_VERSION " · 手柄自定义键位（接管制 · 仅任务内持重弩生效 · art_delivery=%s）",
                     art_st.delivery[0] ? art_st.delivery : "native");
     p_igTextColored(col_ok, "%s", own.taken_ui);
     p_igTextColored(col_title, "%s", own.native_kept_ui);
@@ -950,7 +949,7 @@ static void draw_gamepad_contents(float sc, const char *table_id) {
     } else if (cfg.status_msg[0]) {
         p_igTextColored(col_ok, "状态: %s", cfg.status_msg);
     } else {
-        p_igTextColored(col_ok, "状态: 已就绪 (v1.1.6 崛起重弩手感 · 局外与聊天不接管)");
+        p_igTextColored(col_ok, "状态: 已就绪 (" RISEAIM_VERSION " 崛起重弩手感 · 局外与聊天不接管)");
     }
 
     PadImVec2 tbl_sz = {0.0f, 0.0f};
@@ -1230,9 +1229,9 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
         float sc = current_ui_scale_ex(NULL, NULL, NULL, NULL);
         bool open = true;
         if (p_igCollapsingHeader) {
-            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (v1.1.6)", IMGUI_TREENODE_DEFAULT_OPEN);
+            open = p_igCollapsingHeader("Rise Aim - 崛起重弩手柄设置 (" RISEAIM_VERSION ")", IMGUI_TREENODE_DEFAULT_OPEN);
         } else {
-            p_igText("Rise Aim v1.1.6 - 重弩手柄键位设置");
+            p_igText("Rise Aim " RISEAIM_VERSION " - 重弩手柄键位设置");
         }
         if (open) {
             PadImVec2 bsz = {200.0f * sc, 0.0f};
@@ -1277,7 +1276,7 @@ static void hooked_forge_imgui_run(void *cpu, int kind) {
 static int hooked_forge_plugin_titles(const char **out, int max) {
     int n = g_fpt_tramp ? g_fpt_tramp(out, max) : 0;
     if (InterlockedCompareExchange(&g_menu_enabled, 0, 0) && out && n >= 0 && n < max) {
-        out[n++] = "riseaim - 崛起重弩手感 v1.1.6  (手柄设置 → 左侧 Plugin UI)";
+        out[n++] = "riseaim - 崛起重弩手感 " RISEAIM_VERSION "  (手柄设置 → 左侧 Plugin UI)";
     }
     return n;
 }
