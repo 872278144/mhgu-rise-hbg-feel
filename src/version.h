@@ -1,2 +1,2 @@
 #pragma once
-#define RISEAIM_VERSION "v1.1.7"
+#define RISEAIM_VERSION "v1.1.8"

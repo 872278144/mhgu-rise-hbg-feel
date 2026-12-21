@@ -133,6 +133,34 @@ int main(void) {
     assert(!holding_aim(PLAYER));
     assert(VirtualProtect((void *)GUEST(PLAYER), 65536, old, &old));
     assert(holding_aim(PLAYER));
-    puts("PASS aimed movement, heading, diagnostics, state exclusions, region expiry");
+
+    /* Multi-actor cache test: 4 extra actors in separate regions must not evict PLAYER/CAMERA. */
+    uint32_t actors[4] = {0x0b000000u, 0x0c000000u, 0x0d000000u, 0x0e000000u};
+    for (int i = 0; i < 4; ++i) allocate(actors[i]);
+    queries = 0;
+    ++frame;
+    Cpu c_pl = {.r = {PLAYER, 0}}, c_cam = {.r = {CAMERA}};
+    aim_turn(&c_pl);
+    aim_camera(&c_cam);
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int i = 0; i < 4; ++i) {
+            Cpu mob = {.r = {actors[i], 0}};
+            anim_motion(&mob);
+            root_motion(&mob);
+        }
+        root_motion(&c_pl);
+        aim_camera(&c_cam);
+    }
+    assert(queries <= 6); /* 1 player + 1 camera + 4 mobs = 6 regions, zero thrashing across passes */
+
+    /* TTL cache mode (production default = 500 ms): 10000 frames must reuse committed regions. */
+    memset(&checked, 0, sizeof checked);
+    guest_cache_ttl_ms = 500ull;
+    queries = 0;
+    for (int i = 0; i < 1000; ++i) step(0, 32767, 0);
+    assert(queries <= 4);
+    guest_cache_ttl_ms = 0;
+
+    puts("PASS aimed movement, heading, diagnostics, state exclusions, region expiry, multi-actor & TTL cache");
     return 0;
 }

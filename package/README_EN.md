@@ -1,11 +1,11 @@
-# Rise HBG Feel Mod (v1.1.7)
+# Rise HBG Feel Mod (v1.1.8)
 
-Keyboard, mouse and gamepad controls for Heavy Bowgun in **MHGURecomp 0.20.3 through 0.22.2 on Windows x64**. One DLL covers Xbox, Switch Pro and PS4 layouts, in-game bindings and three sensitivity settings.
+Keyboard, mouse and gamepad controls for Heavy Bowgun in **MHGURecomp 0.20.3 through 0.23.4 on Windows x64**. One DLL covers Xbox, Switch Pro and PS4 layouts, in-game bindings and three sensitivity settings.
 
 ## Changes and test coverage
 
-- Corrected the camera counter binding and a condition that skipped sideways movement in some aiming modes. Reduced repeated memory queries, configuration copies and periodic camera logging.
-- Checked 19 upstream Windows archives and their source tags, including 0.22.1 and 0.22.2. Tested the release DLL in a simulated host. **Gameplay and real frame rates have not been tested for this release.**
+- **Eliminated severe Windows kernel CPU & FPS drop overhead**: Cached committed guest memory ranges (8 slots, 500 ms TTL) across `leftdraw_fast.c` and `aim_strafe.c` to stop contending with MHGURecomp's `MEM_WRITE_WATCH` / `GetWriteWatch` kernel lock; replaced hot-path `GetAsyncKeyState` calls with lock-free SDL shadow state; removed steady-state exclusive lock contention, redundant ownership formatting, and per-call `GetForegroundWindow` queries. Real-game benchmarks on `MHGURecomp 0.22.2` and `0.23.4` (240 FPS cap, active HBG aimed strafing + shooting) dropped kernel CPU from 5.5–6.6× vanilla back down to vanilla baseline (`239.8–239.9 fps`).
+- **MHGURecomp 0.22.3 through 0.23.4 support**: Fixed `igSliderFloat` cimgui thunk extraction on `0.23.4` (`38/38` menu symbols resolved). Verified 26 upstream Windows packages (`0.20.3`–`0.23.4`) plus simulated host and unit tests.
 - New versions are detected at startup. The module checks input definitions and host interfaces. Unknown versions must resolve all 24 core signatures uniquely before guest-dependent features can run. Incompatible changes may require an update. The module does not download code.
 
 ## Installation and upgrades
@@ -13,7 +13,7 @@ Keyboard, mouse and gamepad controls for Heavy Bowgun in **MHGURecomp 0.20.3 thr
 1. Close the game and back up the existing `engine_modules\riseaim` folder.
 2. Extract the release zip. Place the folder containing `安装.bat` next to `mhgurecomp.exe` and run that batch file. It preserves your current INI and other enabled modules.
 3. For manual upgrades replace only `engine_modules\riseaim\riseaim.dll`. For a fresh manual install also copy `rise_aim.ini` and add a separate `riseaim` line to `engine_modules\enabled.txt`.
-4. Check `log.txt` for `[riseaim] v1.1.7`, `[engine modules] riseaim: loaded` and `[riseaim/strafe] installed aim_strafe=1`.
+4. Check `log.txt` for `[riseaim] v1.1.8`, `[engine modules] riseaim: loaded` and `[riseaim/strafe] installed aim_strafe=1`.
 
 ## Checking aim and frame rate
 

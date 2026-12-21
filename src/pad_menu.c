@@ -345,11 +345,17 @@ static void test_vpad_start_combo_timed(int mod_btn, int sec_btn,
     test_vpad_set_btn(mod_btn, true);
 }
 
+static char g_test_cmd_path[MAX_PATH];
+static int g_test_cmd_inited;
+
 static int consume_test_menu_cmd(void) {
-    char cmd_path[MAX_PATH];
-    DWORD n = GetEnvironmentVariableA("MHGU_RISEAIM_TEST_CMD", cmd_path, sizeof cmd_path);
-    if (!n || n >= sizeof cmd_path) return 0;
-    FILE *f = fopen(cmd_path, "rb");
+    if (!g_test_cmd_inited) {
+        g_test_cmd_inited = 1;
+        DWORD n = GetEnvironmentVariableA("MHGU_RISEAIM_TEST_CMD", g_test_cmd_path, sizeof g_test_cmd_path);
+        if (!n || n >= sizeof g_test_cmd_path) g_test_cmd_path[0] = '\0';
+    }
+    if (!g_test_cmd_path[0]) return 0;
+    FILE *f = fopen(g_test_cmd_path, "rb");
     if (!f) return 0;
     char buf[64] = "";
     size_t got = fread(buf, 1, sizeof buf - 1, f);
@@ -357,7 +363,7 @@ static int consume_test_menu_cmd(void) {
     buf[got] = '\0';
     if (!got) return 0;
     /* Clear file before executing so command runs once */
-    FILE *wf = fopen(cmd_path, "wb");
+    FILE *wf = fopen(g_test_cmd_path, "wb");
     if (wf) fclose(wf);
     if (strncmp(buf, "reset", 5) == 0) return 1;
     if (strncmp(buf, "delete", 6) == 0) return 2;
@@ -502,6 +508,8 @@ static int resolve_capture_mod(int held_btn) {
     return held_btn;
 }
 
+static volatile LONG g_cap_has_pending_atomic;
+
 void pad_menu_feed_capture(int pad_btn) {
     if (pad_btn <= PAD_BTN_NONE || pad_btn >= PAD_BTN_PHYS_COUNT) return;
     AcquireSRWLockExclusive(&g_cap_lock);
@@ -510,6 +518,7 @@ void pad_menu_feed_capture(int pad_btn) {
         g_cap_pending_mod = 0;
         g_cap_first_btn = 0;
         g_cap_has_pending = 1;
+        InterlockedExchange(&g_cap_has_pending_atomic, 1);
         InterlockedExchange(&g_cap_active, 0);
     }
     ReleaseSRWLockExclusive(&g_cap_lock);
@@ -528,6 +537,7 @@ void pad_menu_feed_capture_mask(unsigned int raw_mask, unsigned int cap_edges) {
             g_cap_pending_mod = 0;
             g_cap_first_btn = 0;
             g_cap_has_pending = 1;
+            InterlockedExchange(&g_cap_has_pending_atomic, 1);
             InterlockedExchange(&g_cap_active, 0);
         }
         ReleaseSRWLockExclusive(&g_cap_lock);
@@ -543,6 +553,7 @@ void pad_menu_feed_capture_mask(unsigned int raw_mask, unsigned int cap_edges) {
                 g_cap_pending_mod = resolve_capture_mod(other);
                 g_cap_first_btn = 0;
                 g_cap_has_pending = 1;
+                InterlockedExchange(&g_cap_has_pending_atomic, 1);
                 InterlockedExchange(&g_cap_active, 0);
             } else {
                 g_cap_first_btn = b;
@@ -555,12 +566,14 @@ void pad_menu_feed_capture_mask(unsigned int raw_mask, unsigned int cap_edges) {
             g_cap_pending_mod = resolve_capture_mod(g_cap_first_btn);
             g_cap_first_btn = 0;
             g_cap_has_pending = 1;
+            InterlockedExchange(&g_cap_has_pending_atomic, 1);
             InterlockedExchange(&g_cap_active, 0);
         } else if (((raw_mask >> g_cap_first_btn) & 1u) == 0u) {
             g_cap_pending_btn = g_cap_first_btn;
             g_cap_pending_mod = 0;
             g_cap_first_btn = 0;
             g_cap_has_pending = 1;
+            InterlockedExchange(&g_cap_has_pending_atomic, 1);
             InterlockedExchange(&g_cap_active, 0);
         }
     }
@@ -575,6 +588,7 @@ static void start_capture(int act, int slot) {
     g_cap_has_pending = 0;
     g_cap_pending_btn = 0;
     g_cap_pending_mod = 0;
+    InterlockedExchange(&g_cap_has_pending_atomic, 0);
     InterlockedExchange(&g_cap_active, 1);
     ReleaseSRWLockExclusive(&g_cap_lock);
 }
@@ -585,11 +599,13 @@ static void cancel_capture(void) {
     g_cap_first_btn = 0;
     g_cap_has_pending = 0;
     g_cap_pending_mod = 0;
+    InterlockedExchange(&g_cap_has_pending_atomic, 0);
     InterlockedExchange(&g_cap_active, 0);
     ReleaseSRWLockExclusive(&g_cap_lock);
 }
 
 static void process_pending_capture(void) {
+    if (!InterlockedCompareExchange(&g_cap_has_pending_atomic, 0, 0)) return;
     int has = 0, act = -1, slot = 0, btn = 0, mod = 0;
     AcquireSRWLockExclusive(&g_cap_lock);
     if (g_cap_has_pending) {
@@ -599,6 +615,7 @@ static void process_pending_capture(void) {
         btn = g_cap_pending_btn;
         mod = g_cap_pending_mod;
         g_cap_has_pending = 0;
+        InterlockedExchange(&g_cap_has_pending_atomic, 0);
         g_cap_action = -1;
         g_cap_first_btn = 0;
     }

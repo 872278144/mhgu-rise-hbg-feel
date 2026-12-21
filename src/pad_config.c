@@ -194,7 +194,11 @@ static RiseGameOpts g_gameopts;
 static int g_gameopts_logged;
 static RiseGateDiag g_gate_diag;
 static RiseArtStatus g_art_status;
-static RiseSensLive g_sens_live = {0, PAD_DEFAULT_CAM_SENS};
+static volatile LONG g_cfg_gen = 1;
+static volatile LONG g_gameopts_gen = 1;
+static volatile LONG g_sens_bits[3];
+static volatile LONG g_sens_live_mode;
+static volatile LONG g_sens_live_bits;
 static RisePadDetectInfo g_pad_det = {0, 0, 0, 0, 0, 0, PAD_LAYOUT_XBOX, "none", "none", ""};
 static volatile LONG g_detected_layout = PAD_LAYOUT_XBOX;
 static volatile LONG g_cfg_layout_mode = PAD_LAYOUT_AUTO;
@@ -307,29 +311,54 @@ void pad_diag_get_art(RiseArtStatus *out) {
     ReleaseSRWLockShared(&g_pad_lock);
 }
 
+static LONG float_to_bits(float v) {
+    LONG b = 0;
+    memcpy(&b, &v, sizeof b);
+    return b;
+}
+
+static float bits_to_float(LONG b, float def_val) {
+    if (!b) return def_val;
+    float v = def_val;
+    memcpy(&v, &b, sizeof v);
+    return (v >= PAD_SENS_MIN && v <= PAD_SENS_MAX) ? v : def_val;
+}
+
+static void sync_cfg_atomics_locked(void) {
+    InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
+    InterlockedExchange(&g_sens_bits[0], float_to_bits(g_cfg.cam_sens));
+    InterlockedExchange(&g_sens_bits[1], float_to_bits(g_cfg.aim_sens));
+    InterlockedExchange(&g_sens_bits[2], float_to_bits(g_cfg.crouch_sens));
+    InterlockedIncrement(&g_cfg_gen);
+}
+
+long pad_config_generation(void) {
+    return (long)InterlockedCompareExchange(&g_cfg_gen, 0, 0);
+}
+
+long pad_gameopts_generation(void) {
+    return (long)InterlockedCompareExchange(&g_gameopts_gen, 0, 0);
+}
+
 float pad_config_sens(int mode) {
-    /* Avoid copying all key bindings and taking an exclusive lock on
-       every camera update. A diagnostic snapshot changes only on a
-       mode switch or a sensitivity edit. */
-    AcquireSRWLockShared(&g_pad_lock);
-    float val = mode == 2 ? g_cfg.crouch_sens : mode == 1 ? g_cfg.aim_sens : g_cfg.cam_sens;
-    if (!(val >= 0.50f && val <= 2.00f)) val = 1.0f;
-    int changed = g_sens_live.mode != mode || g_sens_live.value != val;
-    ReleaseSRWLockShared(&g_pad_lock);
-    if (changed) {
-        AcquireSRWLockExclusive(&g_pad_lock);
-        g_sens_live.mode = mode;
-        g_sens_live.value = val;
-        ReleaseSRWLockExclusive(&g_pad_lock);
+    /* Lock-free hot path: read atomic IEEE-754 sensitivity bits populated
+       on init/reload/edit and update live diagnostic snapshot only on change. */
+    int idx = (mode == 2) ? 2 : (mode == 1) ? 1 : 0;
+    LONG bits = InterlockedCompareExchange(&g_sens_bits[idx], 0, 0);
+    float val = bits_to_float(bits, 1.0f);
+    LONG cur_bits = float_to_bits(val);
+    if (InterlockedCompareExchange(&g_sens_live_mode, 0, 0) != (LONG)idx ||
+        InterlockedCompareExchange(&g_sens_live_bits, 0, 0) != cur_bits) {
+        InterlockedExchange(&g_sens_live_mode, (LONG)idx);
+        InterlockedExchange(&g_sens_live_bits, cur_bits);
     }
     return val;
 }
 
 void pad_diag_get_sens_live(RiseSensLive *out) {
     if (!out) return;
-    AcquireSRWLockShared(&g_pad_lock);
-    *out = g_sens_live;
-    ReleaseSRWLockShared(&g_pad_lock);
+    out->mode = (int)InterlockedCompareExchange(&g_sens_live_mode, 0, 0);
+    out->value = bits_to_float(InterlockedCompareExchange(&g_sens_live_bits, 0, 0), PAD_DEFAULT_CAM_SENS);
 }
 
 static void norm_tok(const char *src, char *dst, size_t sz) {
@@ -586,6 +615,12 @@ static void query_sdl_pad_attrs(uint32_t jid, int *out_type, uint16_t *out_vid,
 
 int pad_layout_poll_sdl(int force_log) {
     if (!resolve_sdl3_gamepad_api()) {
+        if (!force_log) {
+            AcquireSRWLockShared(&g_pad_lock);
+            int already = g_pad_sdl_missing_logged;
+            ReleaseSRWLockShared(&g_pad_lock);
+            if (already) return 0;
+        }
         int do_log = 0;
         AcquireSRWLockExclusive(&g_pad_lock);
         g_pad_det.sdl_ok = 0;
@@ -686,6 +721,20 @@ int pad_layout_poll_sdl(int force_log) {
     int changed = 0;
     int type_switched = 0;
     PadLayout old_type = PAD_LAYOUT_XBOX;
+
+    if (!force_log) {
+        AcquireSRWLockShared(&g_pad_lock);
+        int same = g_pad_det_logged &&
+                   g_pad_det.connected == cur.connected &&
+                   g_pad_det.jid == cur.jid &&
+                   g_pad_det.detected == cur.detected &&
+                   g_pad_det.vid == cur.vid &&
+                   g_pad_det.pid == cur.pid &&
+                   strcmp(g_pad_det.type_tag, cur.type_tag) == 0 &&
+                   (!cur.connected || (g_pad_det_has_prev_type && g_pad_det_prev_type == cur.detected));
+        ReleaseSRWLockShared(&g_pad_lock);
+        if (same) return cur.connected;
+    }
 
     AcquireSRWLockExclusive(&g_pad_lock);
     cfg_mode = g_cfg.layout_mode;
@@ -1738,31 +1787,64 @@ int pad_gameopts_poll(RiseGameOpts *out) {
     RiseGameOpts cur;
     memset(&cur, 0, sizeof cur);
 
-    if (g_riseaim_syms.options && guest_readable_pc(g_riseaim_syms.options, 4) &&
-        g_riseaim_syms.game_ctx && guest_readable_pc(g_riseaim_syms.game_ctx, 4)) {
-        uint32_t opt = G_LD32(g_riseaim_syms.options);
-        uint32_t gc = G_LD32(g_riseaim_syms.game_ctx);
-        if (sane_guest_pc(opt) && sane_guest_pc(gc) &&
-            guest_readable_pc(opt + OPT_MINUS_SWAP, 1) &&
-            guest_readable_pc(opt + OPT_CTRL_TYPE, 4) &&
-            guest_readable_pc(gc + GCTX_TCAM_CTRL, 6)) {
-            cur.valid = 1;
-            cur.ctrl_type = G_LD8(opt + OPT_CTRL_TYPE);
-            cur.plus_act = G_LD8(opt + OPT_PLUS_ACT);
-            cur.lr_act = G_LD8(opt + OPT_LR_ACT);
-            cur.rstick_act = G_LD8(opt + OPT_RSTICK_ACT);
-            cur.minus_swap = G_LD8(opt + OPT_MINUS_SWAP);
-            cur.target_cam_ctrl = G_LD8(gc + GCTX_TCAM_CTRL);
-            cur.target_cam_act = G_LD8(gc + GCTX_TCAM_ACT);
-            cur.cam_terrain = G_LD8(gc + GCTX_TERRAIN);
-            cur.bloom = G_LD8(gc + GCTX_BLOOM);
-            cur.dpad_is_cam = pad_gameopts_compute_dpad_is_cam(cur.ctrl_type, cur.rstick_act);
+    static uint32_t s_cached_opt_sym, s_cached_gc_sym;
+    static uint32_t s_cached_opt, s_cached_gc;
+    static uint64_t s_cache_expire_ms;
+    uint64_t now_ms = GetTickCount64();
+
+    if (g_riseaim_syms.options && g_riseaim_syms.game_ctx) {
+        int ptrs_ok = (now_ms < s_cache_expire_ms &&
+                       s_cached_opt_sym == g_riseaim_syms.options &&
+                       s_cached_gc_sym == g_riseaim_syms.game_ctx);
+        if (!ptrs_ok) {
+            ptrs_ok = guest_readable_pc(g_riseaim_syms.options, 4) &&
+                      guest_readable_pc(g_riseaim_syms.game_ctx, 4);
+        }
+        if (ptrs_ok) {
+            uint32_t opt = G_LD32(g_riseaim_syms.options);
+            uint32_t gc = G_LD32(g_riseaim_syms.game_ctx);
+            int structs_ok = (now_ms < s_cache_expire_ms &&
+                              opt == s_cached_opt && gc == s_cached_gc &&
+                              sane_guest_pc(opt) && sane_guest_pc(gc));
+            if (!structs_ok && sane_guest_pc(opt) && sane_guest_pc(gc)) {
+                structs_ok = guest_readable_pc(opt + OPT_MINUS_SWAP, 1) &&
+                             guest_readable_pc(opt + OPT_CTRL_TYPE, 4) &&
+                             guest_readable_pc(gc + GCTX_TCAM_CTRL, 6);
+                if (structs_ok) {
+                    s_cached_opt_sym = g_riseaim_syms.options;
+                    s_cached_gc_sym = g_riseaim_syms.game_ctx;
+                    s_cached_opt = opt;
+                    s_cached_gc = gc;
+                    s_cache_expire_ms = now_ms + 1000ull;
+                }
+            }
+            if (structs_ok) {
+                cur.valid = 1;
+                cur.ctrl_type = G_LD8(opt + OPT_CTRL_TYPE);
+                cur.plus_act = G_LD8(opt + OPT_PLUS_ACT);
+                cur.lr_act = G_LD8(opt + OPT_LR_ACT);
+                cur.rstick_act = G_LD8(opt + OPT_RSTICK_ACT);
+                cur.minus_swap = G_LD8(opt + OPT_MINUS_SWAP);
+                cur.target_cam_ctrl = G_LD8(gc + GCTX_TCAM_CTRL);
+                cur.target_cam_act = G_LD8(gc + GCTX_TCAM_ACT);
+                cur.cam_terrain = G_LD8(gc + GCTX_TERRAIN);
+                cur.bloom = G_LD8(gc + GCTX_BLOOM);
+                cur.dpad_is_cam = pad_gameopts_compute_dpad_is_cam(cur.ctrl_type, cur.rstick_act);
+            }
         }
     }
 
     if (!cur.valid) {
         if (out) pad_gameopts_get(out);
         return 0;
+    }
+
+    AcquireSRWLockShared(&g_pad_lock);
+    int unchanged = g_gameopts_logged && memcmp(&g_gameopts, &cur, sizeof cur) == 0;
+    ReleaseSRWLockShared(&g_pad_lock);
+    if (unchanged) {
+        if (out) *out = cur;
+        return 1;
     }
 
     int first_log = 0;
@@ -1775,10 +1857,12 @@ int pad_gameopts_poll(RiseGameOpts *out) {
         first_log = 1;
         g_gameopts_logged = 1;
         g_gameopts = cur;
+        InterlockedIncrement(&g_gameopts_gen);
     } else if (memcmp(&g_gameopts, &cur, sizeof cur) != 0) {
         changed = 1;
         old_type = g_gameopts.ctrl_type;
         g_gameopts = cur;
+        InterlockedIncrement(&g_gameopts_gen);
     }
     cfg_snap = g_cfg;
     ReleaseSRWLockExclusive(&g_pad_lock);
@@ -1815,6 +1899,7 @@ void pad_gameopts_set_for_test(const RiseGameOpts *opts) {
         memset(&g_gameopts, 0, sizeof g_gameopts);
         g_gameopts_logged = 0;
     }
+    InterlockedIncrement(&g_gameopts_gen);
     ReleaseSRWLockExclusive(&g_pad_lock);
 }
 
@@ -1864,7 +1949,7 @@ static int load_from_disk_locked(int is_reload) {
     int missing = (txt == NULL);
     if (missing && !is_reload && g_ini_path[0]) {
         pad_config_defaults(&g_cfg);
-        InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
+        sync_cfg_atomics_locked();
         int gen = write_full_default_ini_locked();
         riseaim_log("[riseaim/pad] generated default rise_aim.ini (ini_version=%d ok=%d)\n",
                     PAD_INI_VERSION, gen);
@@ -1876,7 +1961,7 @@ static int load_from_disk_locked(int is_reload) {
     int ok = pad_config_parse_text(txt ? txt : "", &g_cfg, &next);
     free(txt);
     g_cfg = next;
-    InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
+    sync_cfg_atomics_locked();
 
     if (ok && g_cfg.migrated_from_legacy && g_ini_path[0]) {
         save_ini_locked(&g_cfg);
@@ -1933,11 +2018,19 @@ int pad_config_poll_reload(void) {
     WIN32_FILE_ATTRIBUTE_DATA attr;
     if (!GetFileAttributesExA(g_ini_path, GetFileExInfoStandard, &attr)) return 0;
 
-    AcquireSRWLockExclusive(&g_pad_lock);
+    AcquireSRWLockShared(&g_pad_lock);
     int changed = !g_last_attr_valid ||
                   attr.ftLastWriteTime.dwLowDateTime != g_last_attr.ftLastWriteTime.dwLowDateTime ||
                   attr.ftLastWriteTime.dwHighDateTime != g_last_attr.ftLastWriteTime.dwHighDateTime ||
                   attr.nFileSizeLow != g_last_attr.nFileSizeLow;
+    ReleaseSRWLockShared(&g_pad_lock);
+    if (!changed) return 0;
+
+    AcquireSRWLockExclusive(&g_pad_lock);
+    changed = !g_last_attr_valid ||
+              attr.ftLastWriteTime.dwLowDateTime != g_last_attr.ftLastWriteTime.dwLowDateTime ||
+              attr.ftLastWriteTime.dwHighDateTime != g_last_attr.ftLastWriteTime.dwHighDateTime ||
+              attr.nFileSizeLow != g_last_attr.nFileSizeLow;
     int reloaded = 0;
     if (changed) {
         load_from_disk_locked(1);
@@ -2057,6 +2150,7 @@ int pad_config_set_slot_combo(PadAction act, int slot, PadButton btn,
     snprintf(cand.status_msg, sizeof cand.status_msg,
              "Saved: %s -> %s", k_actions[act].ini_key, vdesc);
     g_cfg = cand;
+    sync_cfg_atomics_locked();
     int saved = save_ini_locked(&g_cfg);
     if (!saved && g_ini_path[0]) {
         snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
@@ -2091,6 +2185,7 @@ int pad_config_set_menu_pos(int x, int y, char *err_buf, size_t err_sz) {
     g_cfg.has_menu_pos = 1;
     g_cfg.menu_pos_x = x;
     g_cfg.menu_pos_y = y;
+    sync_cfg_atomics_locked();
     int saved = save_ini_locked(&g_cfg);
     ReleaseSRWLockExclusive(&g_pad_lock);
     riseaim_log("[riseaim/padmenu] saved menu pos (%d, %d) saved=%d\n", x, y, saved);
@@ -2110,6 +2205,7 @@ int pad_config_set_sens(PadSensKind kind, float val, int flush_disk,
     int changed = (fabsf(*slot - clamped) >= 0.004f);
     *slot = clamped;
     g_cfg.ini_version = PAD_INI_VERSION;
+    sync_cfg_atomics_locked();
     int saved = 1;
     if (flush_disk && !pad_config_is_deleted()) {
         saved = save_ini_locked(&g_cfg);
@@ -2140,7 +2236,7 @@ int pad_config_set_layout(PadLayout mode, char *err_buf, size_t err_sz) {
 
     AcquireSRWLockExclusive(&g_pad_lock);
     g_cfg.layout_mode = mode;
-    InterlockedExchange(&g_cfg_layout_mode, (LONG)mode);
+    sync_cfg_atomics_locked();
     g_cfg.ini_version = PAD_INI_VERSION;
     PadLayout det = g_pad_det.detected;
     if (det != PAD_LAYOUT_XBOX && det != PAD_LAYOUT_SWITCH && det != PAD_LAYOUT_PS4) {
@@ -2185,7 +2281,7 @@ int pad_config_reset_defaults(char *err_buf, size_t err_sz) {
     if (err_buf && err_sz) err_buf[0] = '\0';
     AcquireSRWLockExclusive(&g_pad_lock);
     pad_config_defaults(&g_cfg);
-    InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
+    sync_cfg_atomics_locked();
     int saved = write_full_default_ini_locked();
     snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
              saved ? "已恢复崛起默认键位 (rise_aim.ini 已重置)" : "已恢复崛起默认键位 (内存生效)");
@@ -2210,7 +2306,7 @@ int pad_config_delete_local_ini(char *err_buf, size_t err_sz) {
     InterlockedExchange(&g_ini_deleted, 1);
     g_last_attr_valid = 0;
     pad_config_defaults(&g_cfg);
-    InterlockedExchange(&g_cfg_layout_mode, (LONG)g_cfg.layout_mode);
+    sync_cfg_atomics_locked();
     snprintf(g_cfg.status_msg, sizeof g_cfg.status_msg,
              deleted ? "已清除本地 rise_aim.ini，重启游戏将自动重新生成默认配置"
                      : "清除本地配置失败 (文件可能被占用)");
@@ -2231,7 +2327,8 @@ int pad_config_export_diagnostics(char *out_path, size_t out_sz) {
     RiseGameOpts opts_snap = g_gameopts;
     RiseGateDiag gate_snap = g_gate_diag;
     RiseArtStatus art_snap = g_art_status;
-    RiseSensLive sens_snap = g_sens_live;
+    RiseSensLive sens_snap;
+    pad_diag_get_sens_live(&sens_snap);
     RisePadDetectInfo det_snap = g_pad_det;
     int ini_del = pad_config_is_deleted();
     if (g_ini_path[0]) {

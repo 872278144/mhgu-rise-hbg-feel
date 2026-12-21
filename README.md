@@ -1,21 +1,19 @@
-# 崛起重弩手感 mod · v1.1.7
+# 崛起重弩手感 mod · v1.1.8
 
-适用于 **Windows x64 的 MHGURecomp 0.20.3 至 0.22.2**。键鼠和手柄共用一份 `riseaim.dll`，支持 Xbox、Switch Pro 和 PS4 布局、游戏内改键与三档摇杆灵敏度。
+适用于 **Windows x64 的 MHGURecomp 0.20.3 至 0.23.4**。键鼠和手柄共用一份 `riseaim.dll`，支持 Xbox、Switch Pro 和 PS4 布局、游戏内改键与三档摇杆灵敏度。
 
-[下载安装包](https://github.com/872278144/mhgu-rise-hbg-feel/releases/download/v1.1.7/MHGU-RiseHBGFeel-v1.1.7.zip) · [更新日志](package/更新日志.md) · [构建与新版检查](docs/BUILD.md) · [English](package/README_EN.md)
+[下载安装包](https://github.com/872278144/mhgu-rise-hbg-feel/releases/download/v1.1.8/MHGU-RiseHBGFeel-v1.1.8.zip) · [更新日志](package/更新日志.md) · [构建与新版检查](docs/BUILD.md) · [English](package/README_EN.md)
 
 ## 这次更新
 
-- **瞄准横移**　修正部分瞄准模式下横向输入被忽略的问题。按角色当前的瞄准行走状态和实际移动输入计算方向，保留准星朝向。修正镜头更新计数器的识别。
-- **瞄准时的性能**　默认关闭定时镜头日志和额外采样。同一帧内复用已通过的内存区域检查，减少设置复制和线程等待。模拟中重复 10,000 帧相同动作，区域查询从 310,000 次降至 20,000 次。此数据只衡量调用次数，实际帧率需在游戏内测量。
-- **版本识别**　新增 0.21.2 至 0.22.2。启动时自动识别版本，检查输入布局和函数接口。未列出的版本只有在 24 项核心特征都能唯一解析时才会启用依赖它们的功能。新版变化较大时，部分功能可能停用，需要更新模组。不会联网下载或自行替换 DLL。
-- **验证范围**　已静态检查上游的 19 个 Windows 发布包和对应版本源码，包含 0.22.1 与 0.22.2。已用模拟宿主加载本版 DLL，测试移动逻辑、异常处理与退出。**v1.1.7 尚未在游戏内实测。**
+- **彻底修复高内核占用与掉帧**　消除 `on_act_sample_pad`、`fast_watcher`、`aim_strafe` 热路径上与 MHGURecomp `MEM_WRITE_WATCH` / `GetWriteWatch` 争抢 Windows 内核锁的高频 `VirtualQuery`、`GetAsyncKeyState`、`GetForegroundWindow` 和排他锁开销。实测 `MHGURecomp 0.22.2 / 0.23.4`（240 FPS、重弩瞄准横移+射击），进程内核态 CPU 由 `v1.1.7` 的原版 5.5~6.6 倍回落至原版水平，240 FPS 稳定 `239.8~239.9 fps`。
+- **适配 0.22.3 至 0.23.4**　修复 `0.23.4` 菜单滑条 `igSliderFloat` 解析，共 26 个上游 Windows 发布包（`0.20.3 ~ 0.23.4`）通过静态检查；保留 `ini_version=5` 与原有键位、瞄准横移、空弹装填、原生预览与音效等全部功能。
 
 ## 安装与升级
 
 1. 完全退出游戏，建议先备份已有的 `engine_modules\riseaim`。
 2. 解压下载的安装包，将**内含 `安装.bat` 的文件夹**放到 `mhgurecomp.exe` 旁边。打开文件夹，双击 `安装.bat`。升级会保留已有的 `rise_aim.ini`、其他模块和游戏主配置。
-3. 启动游戏，查看根目录的 `log.txt`。确认有 `[riseaim] v1.1.7` 和 `[engine modules] riseaim: loaded`。启用横移时还应出现 `[riseaim/strafe] installed aim_strafe=1`。
+3. 启动游戏，查看根目录的 `log.txt`。确认有 `[riseaim] v1.1.8` 和 `[engine modules] riseaim: loaded`。启用横移时还应出现 `[riseaim/strafe] installed aim_strafe=1`。
 
 也可以手动将 `riseaim.dll` 放入游戏目录下的 `engine_modules\riseaim\`，首次安装时一并复制 `rise_aim.ini`，并在 `engine_modules\enabled.txt` 中单独加一行 `riseaim`。升级时只替换 DLL 即可。
 

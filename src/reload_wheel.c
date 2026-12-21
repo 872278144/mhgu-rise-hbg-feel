@@ -73,6 +73,7 @@ extern void riseaim_log(const char *fmt, ...);
 #define ACT_ST_WEAPON  0x10u
 #define ACT_NO_RELOAD  0x01u
 
+#define SDL_EVENT_WINDOW_FOCUS_LOST_ID 0x20Fu
 #define SDL_EVENT_KEY_DOWN_ID          0x300u
 #define SDL_EVENT_KEY_UP_ID            0x301u
 #define SDL_EVENT_MOUSE_BUTTON_DOWN_ID 0x401u
@@ -174,6 +175,7 @@ static uint64_t g_retry_until;
 static uint64_t g_retry_at_frame;
 static int g_retries;
 static int g_retry_from_sdl;
+static volatile LONG g_reload_work_active;
 
 /* host_input_event detour state */
 static fn_host_input_event g_hie_trampoline;
@@ -992,6 +994,7 @@ static int try_auto_reload_impl(int from_sdl_event, const char *pad_btn_label,
     g_retry_at_frame = fp + (uint64_t)win + 1ull;
     g_retries = 0;
     g_retry_from_sdl = from_sdl_event;
+    InterlockedExchange(&g_reload_work_active, (g_win_until || g_retry_until) ? 1L : 0L);
     ReleaseSRWLockExclusive(&g_reload_lock);
 
     log_reload_diag(empty, 1, 1, act_st, act_no, aim, ammo_cur, ammo_max, drawn,
@@ -1053,6 +1056,7 @@ static void hooked_host_input_event(const void *ev) {
         uint32_t sc = *(const uint32_t *)(bytes + 0x18);
         uint16_t mod = *(const uint16_t *)(bytes + 0x20);
         uint8_t rep = *(const uint8_t *)(bytes + 0x25);
+        keymap_on_sdl_key(sc, 1);
         if (sc == 224u || sc == 228u) {
             InterlockedExchange(&g_sdl_ctrl_key, 1);
         } else if (mod & 0x00C0u) {
@@ -1064,6 +1068,7 @@ static void hooked_host_input_event(const void *ev) {
         }
     } else if (type == SDL_EVENT_KEY_UP_ID) {
         uint32_t sc = *(const uint32_t *)(bytes + 0x18);
+        keymap_on_sdl_key(sc, 0);
         if (sc == 224u || sc == 228u) {
             InterlockedExchange(&g_sdl_ctrl_key, 0);
         } else {
@@ -1074,15 +1079,21 @@ static void hooked_host_input_event(const void *ev) {
         }
     } else if (type == SDL_EVENT_MOUSE_BUTTON_DOWN_ID) {
         uint8_t btn = *(const uint8_t *)(bytes + 0x18);
+        keymap_on_sdl_mouse(btn, 1);
         if (vk_matches_sdl_mouse(keymap_vk(KM_ATTACK_A), btn)) {
             if (try_auto_reload(1)) return;
             leftdraw_fast_on_sdl_attack_a(1);
         }
     } else if (type == SDL_EVENT_MOUSE_BUTTON_UP_ID) {
         uint8_t btn = *(const uint8_t *)(bytes + 0x18);
+        keymap_on_sdl_mouse(btn, 0);
         if (vk_matches_sdl_mouse(keymap_vk(KM_ATTACK_A), btn)) {
             leftdraw_fast_on_sdl_attack_a(0);
         }
+    } else if (type == SDL_EVENT_WINDOW_FOCUS_LOST_ID) {
+        InterlockedExchange(&g_sdl_ctrl_key, 0);
+        InterlockedExchange(&g_sdl_mod_ctrl, 0);
+        keymap_on_sdl_focus_lost();
     } else if (type == SDL_EVENT_MOUSE_WHEEL_ID && hunt_hbg_ready()) {
         uint32_t dir_flag = *(const uint32_t *)(bytes + 0x20);
         int32_t iy = *(const int32_t *)(bytes + 0x30);
@@ -1113,12 +1124,14 @@ static int install_hie_hook(void) {
     }
     g_hie_trampoline = (fn_host_input_event)g_hie_detour.trampoline;
     g_hie_installed = 1;
+    keymap_set_sdl_tracking(1);
     riseaim_log("[riseaim/wheel] host_input_event hook installed=%p\n", (void *)target);
     return 1;
 }
 
 static void remove_hie_hook(void) {
     if (!g_hie_installed) return;
+    keymap_set_sdl_tracking(0);
     sym_remove_x64_detour(&g_hie_detour, riseaim_log);
     g_hie_installed = 0;
 }
@@ -1239,7 +1252,8 @@ static DWORD WINAPI reload_wheel_watcher(LPVOID unused) {
     int prev_field_hbg = 0;
 
     while (!InterlockedCompareExchange(&g_stop, 0, 0)) {
-        Sleep(2);
+        LONG work = InterlockedCompareExchange(&g_reload_work_active, 0, 0);
+        Sleep(work ? 4 : 16);
         uint64_t tick = GetTickCount64();
 
         if (p_present_count) {
@@ -1296,38 +1310,41 @@ static DWORD WINAPI reload_wheel_watcher(LPVOID unused) {
             preview_clear_state();
         }
         prev_field_hbg = now_field_hbg;
-        uint16_t act_st = pl ? G_LD16(pl + PL_ACT_ST) : 0;
-        uint16_t act_no = pl ? G_LD16(pl + PL_ACT_NO) : 0;
-        uint8_t drawn = pl ? G_LD8(pl + PL_DRAWN) : 0;
-        uint8_t ammo_cur = pl ? G_LD8(pl + PL_AMMO_CUR) : 0;
-        int entered_reload = (act_st == ACT_ST_WEAPON && act_no == ACT_NO_RELOAD);
-        int siege_select = is_siege_ammo_select(pl, act_st, act_no);
+        if (InterlockedCompareExchange(&g_reload_work_active, 0, 0)) {
+            uint16_t act_st = pl ? G_LD16(pl + PL_ACT_ST) : 0;
+            uint16_t act_no = pl ? G_LD16(pl + PL_ACT_NO) : 0;
+            uint8_t drawn = pl ? G_LD8(pl + PL_DRAWN) : 0;
+            uint8_t ammo_cur = pl ? G_LD8(pl + PL_AMMO_CUR) : 0;
+            int entered_reload = (act_st == ACT_ST_WEAPON && act_no == ACT_NO_RELOAD);
+            int siege_select = is_siege_ammo_select(pl, act_st, act_no);
 
-        AcquireSRWLockExclusive(&g_reload_lock);
-        if (g_win_until) {
-            if (entered_reload || siege_select || ammo_cur > 0 || (p_present_count && *p_present_count >= g_win_until)) {
-                if (acthook_installed()) acthook_window(0, 0);
-                g_win_until = 0;
-            }
-        }
-        if (g_retry_until && p_present_count && *p_present_count >= g_retry_at_frame) {
-            if (entered_reload || siege_select || ammo_cur > 0 || !drawn || tick > g_retry_until ||
-                g_retries >= 2 || !hunt_hbg_ready() ||
-                (!g_retry_from_sdl && !foreground_is_this_process()) || !p_act_inject) {
-                g_retry_until = 0;
-            } else {
-                g_retries++;
-                uint64_t fp = *p_present_count;
-                unsigned win = calc_reload_frames();
-                if (acthook_installed()) {
-                    acthook_window(fp, fp + (uint64_t)win);
-                    g_win_until = fp + (uint64_t)win;
+            AcquireSRWLockExclusive(&g_reload_lock);
+            if (g_win_until) {
+                if (entered_reload || siege_select || ammo_cur > 0 || (p_present_count && *p_present_count >= g_win_until)) {
+                    if (acthook_installed()) acthook_window(0, 0);
+                    g_win_until = 0;
                 }
-                p_act_inject(ACTHOOK_ATTACK_X, win, fp);
-                g_retry_at_frame = fp + (uint64_t)win + 1ull;
             }
+            if (g_retry_until && p_present_count && *p_present_count >= g_retry_at_frame) {
+                if (entered_reload || siege_select || ammo_cur > 0 || !drawn || tick > g_retry_until ||
+                    g_retries >= 2 || !hunt_hbg_ready() ||
+                    (!g_retry_from_sdl && !foreground_is_this_process()) || !p_act_inject) {
+                    g_retry_until = 0;
+                } else {
+                    g_retries++;
+                    uint64_t fp = *p_present_count;
+                    unsigned win = calc_reload_frames();
+                    if (acthook_installed()) {
+                        acthook_window(fp, fp + (uint64_t)win);
+                        g_win_until = fp + (uint64_t)win;
+                    }
+                    p_act_inject(ACTHOOK_ATTACK_X, win, fp);
+                    g_retry_at_frame = fp + (uint64_t)win + 1ull;
+                }
+            }
+            InterlockedExchange(&g_reload_work_active, (g_win_until || g_retry_until) ? 1L : 0L);
+            ReleaseSRWLockExclusive(&g_reload_lock);
         }
-        ReleaseSRWLockExclusive(&g_reload_lock);
 
         int atk_a = keymap_is_down(KM_ATTACK_A);
         int rising = atk_a && !prev_atk_a;

@@ -82,12 +82,123 @@ static const NamedVk k_key_vks[] = {
 };
 
 static volatile LONG g_vk[KM_COUNT];
+static volatile LONG g_sdl_track_active;
+static volatile LONG g_sdl_tracked_mask;
+static volatile LONG g_sdl_down_mask;
+static volatile LONG g_sdl_ctrl_mask;
+static volatile LONG g_sdl_dual_bits; /* L/R shift, L/R ctrl, L/R alt, ret/kp_ret */
 static char g_labels[KM_COUNT][32];
 static SRWLOCK g_label_lock = SRWLOCK_INIT;
 static char g_ini_path[MAX_PATH];
 static WIN32_FILE_ATTRIBUTE_DATA g_last_attr;
 static int g_last_attr_valid;
 static int g_ctrl_vks[2];
+
+enum {
+    DUAL_LSHIFT = 1 << 0,
+    DUAL_RSHIFT = 1 << 1,
+    DUAL_LCTRL  = 1 << 2,
+    DUAL_RCTRL  = 1 << 3,
+    DUAL_LALT   = 1 << 4,
+    DUAL_RALT   = 1 << 5,
+    DUAL_RETURN = 1 << 6,
+    DUAL_KPRET  = 1 << 7,
+};
+
+static int vk_matches_sdl_mouse_btn(int vk, uint8_t btn) {
+    switch (btn) {
+    case 1: return vk == VK_LBUTTON;
+    case 2: return vk == VK_MBUTTON;
+    case 3: return vk == VK_RBUTTON;
+    case 4: return vk == VK_XBUTTON1;
+    case 5: return vk == VK_XBUTTON2;
+    default: return 0;
+    }
+}
+
+static int vk_matches_sdl_sc(int vk, uint32_t sc) {
+    if (!vk || !sc) return 0;
+    if (vk >= 0x41 && vk <= 0x5A) return sc == (uint32_t)(4 + (vk - 0x41));
+    if (vk >= 0x31 && vk <= 0x39) return sc == (uint32_t)(30 + (vk - 0x31));
+    if (vk == 0x30) return sc == 39u;
+    if (vk >= VK_F1 && vk <= VK_F12) return sc == (uint32_t)(58 + (vk - VK_F1));
+    switch (vk) {
+    case VK_SPACE:    return sc == 44u;
+    case VK_RETURN:   return sc == 40u || sc == 88u;
+    case VK_TAB:      return sc == 43u;
+    case VK_BACK:     return sc == 42u;
+    case VK_ESCAPE:   return sc == 41u;
+    case VK_CAPITAL:  return sc == 57u;
+    case VK_INSERT:   return sc == 73u;
+    case VK_HOME:     return sc == 74u;
+    case VK_PRIOR:    return sc == 75u;
+    case VK_DELETE:   return sc == 76u;
+    case VK_END:      return sc == 77u;
+    case VK_NEXT:     return sc == 78u;
+    case VK_LSHIFT:   return sc == 225u;
+    case VK_RSHIFT:   return sc == 229u;
+    case VK_SHIFT:    return sc == 225u || sc == 229u;
+    case VK_LCONTROL: return sc == 224u;
+    case VK_RCONTROL: return sc == 228u;
+    case VK_CONTROL:  return sc == 224u || sc == 228u;
+    case VK_LMENU:    return sc == 226u;
+    case VK_RMENU:    return sc == 230u;
+    case VK_MENU:     return sc == 226u || sc == 230u;
+    case VK_UP:       return sc == 82u;
+    case VK_DOWN:     return sc == 81u;
+    case VK_LEFT:     return sc == 80u;
+    case VK_RIGHT:    return sc == 79u;
+    default:          return 0;
+    }
+}
+
+static int vk_is_sdl_trackable(int vk) {
+    if (!vk) return 0;
+    if (vk >= 0x41 && vk <= 0x5A) return 1;
+    if (vk >= 0x30 && vk <= 0x39) return 1;
+    if (vk >= VK_F1 && vk <= VK_F12) return 1;
+    switch (vk) {
+    case VK_LBUTTON: case VK_RBUTTON: case VK_MBUTTON:
+    case VK_XBUTTON1: case VK_XBUTTON2:
+    case VK_SPACE: case VK_RETURN: case VK_TAB: case VK_BACK: case VK_ESCAPE:
+    case VK_CAPITAL: case VK_INSERT: case VK_HOME: case VK_PRIOR:
+    case VK_DELETE: case VK_END: case VK_NEXT:
+    case VK_LSHIFT: case VK_RSHIFT: case VK_SHIFT:
+    case VK_LCONTROL: case VK_RCONTROL: case VK_CONTROL:
+    case VK_LMENU: case VK_RMENU: case VK_MENU:
+    case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void sync_sdl_shadow_from_win32(void) {
+    LONG tracked = 0;
+    LONG down = 0;
+    for (int i = 0; i < KM_COUNT; i++) {
+        int vk = (int)InterlockedCompareExchange(&g_vk[i], 0, 0);
+        if (vk_is_sdl_trackable(vk)) {
+            tracked |= (1L << i);
+            if ((GetAsyncKeyState(vk) & 0x8000) != 0) down |= (1L << i);
+        }
+    }
+    LONG dual = 0;
+    if (GetAsyncKeyState(VK_LSHIFT) & 0x8000)   dual |= DUAL_LSHIFT;
+    if (GetAsyncKeyState(VK_RSHIFT) & 0x8000)   dual |= DUAL_RSHIFT;
+    if (GetAsyncKeyState(VK_LCONTROL) & 0x8000) dual |= DUAL_LCTRL;
+    if (GetAsyncKeyState(VK_RCONTROL) & 0x8000) dual |= DUAL_RCTRL;
+    if (GetAsyncKeyState(VK_LMENU) & 0x8000)    dual |= DUAL_LALT;
+    if (GetAsyncKeyState(VK_RMENU) & 0x8000)    dual |= DUAL_RALT;
+    if (GetAsyncKeyState(VK_RETURN) & 0x8000)   dual |= DUAL_RETURN;
+    LONG ctrl = 0;
+    if (dual & DUAL_LCTRL) ctrl |= 1L;
+    if (dual & DUAL_RCTRL) ctrl |= 2L;
+    InterlockedExchange(&g_sdl_dual_bits, dual);
+    InterlockedExchange(&g_sdl_ctrl_mask, ctrl);
+    InterlockedExchange(&g_sdl_down_mask, down);
+    InterlockedExchange(&g_sdl_tracked_mask, tracked);
+}
 
 static void normalize_name(const char *src, char *dst, size_t dst_size) {
     size_t n = 0;
@@ -201,6 +312,7 @@ static void commit_state(const int vks[KM_COUNT], const char labels[KM_COUNT][32
         snprintf(g_labels[i], sizeof g_labels[i], "%s", labels[i]);
     }
     ReleaseSRWLockExclusive(&g_label_lock);
+    sync_sdl_shadow_from_win32();
 }
 
 static void log_keymap_summary(const char labels[KM_COUNT][32]) {
@@ -381,16 +493,89 @@ int keymap_vk(KeymapAction act) {
 }
 
 int keymap_is_down(KeymapAction act) {
+    if (act < 0 || act >= KM_COUNT) return 0;
+    if (InterlockedCompareExchange(&g_sdl_track_active, 0, 0)) {
+        LONG tracked = InterlockedCompareExchange(&g_sdl_tracked_mask, 0, 0);
+        if ((tracked >> act) & 1L) {
+            return (InterlockedCompareExchange(&g_sdl_down_mask, 0, 0) >> act) & 1L;
+        }
+    }
     int vk = keymap_vk(act);
     if (!vk) return 0;
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
 int keymap_is_ctrl_down(void) {
+    if (InterlockedCompareExchange(&g_sdl_track_active, 0, 0)) {
+        return InterlockedCompareExchange(&g_sdl_ctrl_mask, 0, 0) != 0;
+    }
     for (int i = 0; i < 2; i++) {
         if (g_ctrl_vks[i] && (GetAsyncKeyState(g_ctrl_vks[i]) & 0x8000) != 0) return 1;
     }
     return 0;
+}
+
+void keymap_set_sdl_tracking(int active) {
+    if (active) {
+        sync_sdl_shadow_from_win32();
+        InterlockedExchange(&g_sdl_track_active, 1);
+    } else {
+        InterlockedExchange(&g_sdl_track_active, 0);
+    }
+}
+
+void keymap_on_sdl_focus_lost(void) {
+    InterlockedExchange(&g_sdl_dual_bits, 0);
+    InterlockedExchange(&g_sdl_ctrl_mask, 0);
+    InterlockedExchange(&g_sdl_down_mask, 0);
+}
+
+void keymap_on_sdl_key(uint32_t scancode, int is_down) {
+    LONG dual_bit = 0;
+    if (scancode == 225u) dual_bit = DUAL_LSHIFT;
+    else if (scancode == 229u) dual_bit = DUAL_RSHIFT;
+    else if (scancode == 224u) dual_bit = DUAL_LCTRL;
+    else if (scancode == 228u) dual_bit = DUAL_RCTRL;
+    else if (scancode == 226u) dual_bit = DUAL_LALT;
+    else if (scancode == 230u) dual_bit = DUAL_RALT;
+    else if (scancode == 40u)  dual_bit = DUAL_RETURN;
+    else if (scancode == 88u)  dual_bit = DUAL_KPRET;
+
+    LONG dual = InterlockedCompareExchange(&g_sdl_dual_bits, 0, 0);
+    if (dual_bit) {
+        if (is_down) dual = InterlockedOr(&g_sdl_dual_bits, dual_bit) | dual_bit;
+        else dual = InterlockedAnd(&g_sdl_dual_bits, ~dual_bit) & ~dual_bit;
+        if (scancode == 224u) {
+            if (is_down) InterlockedOr(&g_sdl_ctrl_mask, 1L);
+            else InterlockedAnd(&g_sdl_ctrl_mask, ~1L);
+        } else if (scancode == 228u) {
+            if (is_down) InterlockedOr(&g_sdl_ctrl_mask, 2L);
+            else InterlockedAnd(&g_sdl_ctrl_mask, ~2L);
+        }
+    }
+
+    for (int i = 0; i < KM_COUNT; i++) {
+        int vk = (int)InterlockedCompareExchange(&g_vk[i], 0, 0);
+        if (!vk || !vk_matches_sdl_sc(vk, scancode)) continue;
+        int bit_down = is_down;
+        if (!is_down) {
+            if (vk == VK_SHIFT)   bit_down = (dual & (DUAL_LSHIFT | DUAL_RSHIFT)) != 0;
+            else if (vk == VK_CONTROL) bit_down = (dual & (DUAL_LCTRL | DUAL_RCTRL)) != 0;
+            else if (vk == VK_MENU)    bit_down = (dual & (DUAL_LALT | DUAL_RALT)) != 0;
+            else if (vk == VK_RETURN)  bit_down = (dual & (DUAL_RETURN | DUAL_KPRET)) != 0;
+        }
+        if (bit_down) InterlockedOr(&g_sdl_down_mask, (1L << i));
+        else InterlockedAnd(&g_sdl_down_mask, ~(1L << i));
+    }
+}
+
+void keymap_on_sdl_mouse(uint8_t button, int is_down) {
+    for (int i = 0; i < KM_COUNT; i++) {
+        int vk = (int)InterlockedCompareExchange(&g_vk[i], 0, 0);
+        if (!vk || !vk_matches_sdl_mouse_btn(vk, button)) continue;
+        if (is_down) InterlockedOr(&g_sdl_down_mask, (1L << i));
+        else InterlockedAnd(&g_sdl_down_mask, ~(1L << i));
+    }
 }
 
 const char *keymap_label(KeymapAction act) {

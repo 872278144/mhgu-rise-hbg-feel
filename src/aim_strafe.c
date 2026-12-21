@@ -80,16 +80,27 @@ static struct {
 static bool holding_aim(uint32_t p);
 static bool is_roll(uint32_t p);
 
-/* The player and camera are checked repeatedly by nested callbacks. Reuse
- * successful region checks for this game thread and present only. Never cache
- * the player flags/angles or a failed check, and never carry a mapping across
- * a frame boundary. Limit each hit to the queried object's local 16 KiB. */
-typedef struct { uintptr_t start, end; } CheckedRange;
+/* The player, camera, and nearby actors are checked repeatedly by nested
+ * callbacks. Reuse successful committed-region checks for this game thread.
+ * Real MHGURecomp reserves the 4 GB guest window with MEM_WRITE_WATCH and
+ * commits pages lazily without decommitting active heap; every VirtualQuery on
+ * that VAD walks PTEs and contends with the renderer's GetWriteWatch lock.
+ * Refreshing verified committed ranges every 500 ms cuts kernel VirtualQuery
+ * calls from hundreds/thousands per second down to ~2/s while never caching
+ * player flags/angles or failed checks. Unit tests keep TTL=0 to assert
+ * immediate per-frame VirtualProtect expiry. */
+#define CHECKED_RANGES_MAX 8u
+typedef struct { uintptr_t start, end; uint64_t expire_ms; } CheckedRange;
 static _Thread_local struct {
     uint64_t frame;
-    CheckedRange ranges[2];
+    CheckedRange ranges[CHECKED_RANGES_MAX];
     unsigned next;
 } checked;
+#ifdef AIM_STRAFE_TEST
+static uint64_t guest_cache_ttl_ms = 0;
+#else
+static uint64_t guest_cache_ttl_ms = 500ull;
+#endif
 static int camera_diagnostics;
 
 /* First observations only, reset on DLL load. No per-frame files, input history
@@ -110,24 +121,33 @@ static bool guest_readable(uint32_t a, size_t n) {
     if (!n || n > UINT32_MAX - a) return false;
     uintptr_t begin = GUEST(a), end = begin + n;
     uint64_t frame = present ? *present : 0;
-    if (frame && checked.frame == frame) {
-        for (unsigned i = 0; i < 2; ++i) {
+    uint64_t ttl = guest_cache_ttl_ms;
+    uint64_t now = ttl ? GetTickCount64() : 0;
+    if (ttl) {
+        for (unsigned i = 0; i < CHECKED_RANGES_MAX; ++i) {
+            CheckedRange r = checked.ranges[i];
+            if (r.start <= begin && end <= r.end && now < r.expire_ms) return true;
+        }
+    } else if (frame && checked.frame == frame) {
+        for (unsigned i = 0; i < CHECKED_RANGES_MAX; ++i) {
             CheckedRange r = checked.ranges[i];
             if (r.start <= begin && end <= r.end) return true;
         }
     } else {
         checked.frame = frame;
-        checked.ranges[0].end = checked.ranges[1].end = 0;
+        memset(checked.ranges, 0, sizeof checked.ranges);
+        checked.next = 0;
     }
     MEMORY_BASIC_INFORMATION m;
     if (!VirtualQuery((const void *)begin, &m, sizeof m) || m.State != MEM_COMMIT ||
         (m.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
     uintptr_t limit = (uintptr_t)m.BaseAddress + m.RegionSize;
     if (end > limit) return false;
-    if (frame) {
-        CheckedRange *slot = &checked.ranges[checked.next++ & 1u];
-        slot->start = begin;
-        slot->end = limit < begin + 0x4000u ? limit : begin + 0x4000u;
+    if (ttl || frame) {
+        CheckedRange *slot = &checked.ranges[checked.next++ & (CHECKED_RANGES_MAX - 1u)];
+        slot->start = (uintptr_t)m.BaseAddress;
+        slot->end = limit;
+        slot->expire_ms = ttl ? (now + ttl) : 0;
     }
     return true;
 }
@@ -917,8 +937,6 @@ static void camera_stick(Cpu *c) {
         bool rstick_only = rstick_raw && !mouse_had;
         uint16_t yaw_to0 = U16(cam + 0x9ec), yaw_now0 = U16(cam + 0x9e4);
         uint16_t pit_to0 = U16(cam + 0x9e8), pit_now0 = U16(cam + 0x9e0);
-        int smode = 0;
-        float sens = select_pad_sens(p, &smode);
         next_hook(c, CAMERA_STICK);
         if (crouch_free) {
             // v1.1.2 / v1.1.4: apply proportional right-stick scaled by pad_crouch_sens
@@ -926,6 +944,8 @@ static void camera_stick(Cpu *c) {
             int32_t rx = 0, ry = 0, dyaw = 0, dpitch = 0;
             float nx = 0.0f, ny = 0.0f;
             if (rstick_only && read_rstick(&rx, &ry, &nx, &ny)) {
+                int smode = 2;
+                float sens = select_pad_sens(p, &smode);
                 int32_t base_dy = 0, base_dp = 0;
                 rstick_turn_scaled(nx, ny, read_guest_cam_invert(), guest_dt_seconds(p), 1.0f, &base_dy, &base_dp);
                 rstick_turn_scaled(nx, ny, read_guest_cam_invert(), guest_dt_seconds(p), sens, &dyaw, &dpitch);
@@ -957,6 +977,8 @@ static void camera_stick(Cpu *c) {
         } else if (rstick_only && valid_player(p) && weapon() == 4) {
             const char *ctx = view_context ? view_context() : NULL;
             if (ctx && strcmp(ctx, "FIELD") == 0) {
+                int smode = 0;
+                float sens = select_pad_sens(p, &smode);
                 int16_t raw_dyaw = (int16_t)(U16(cam + 0x9ec) - yaw_to0);
                 int16_t raw_dyaw_now = (int16_t)(U16(cam + 0x9e4) - yaw_now0);
                 int16_t raw_dpit = (int16_t)(U16(cam + 0x9e8) - pit_to0);
@@ -1012,7 +1034,7 @@ static void camera_stick(Cpu *c) {
     uint16_t pit_to_before = U16(cam + 0x9e8);
     uint16_t pit_now_before = U16(cam + 0x9e0);
     int aim_smode = 1;
-    float aim_sens = select_pad_sens(p, &aim_smode);
+    float aim_sens = aim_rstick_only ? select_pad_sens(p, &aim_smode) : 1.0f;
     next_hook(c, CAMERA_STICK);
     int16_t dcam = (int16_t)(U16(cam + 0x9e4) - cam_before);
     int16_t daim = (int16_t)(U16(p + AIM_YAW) - aim_before);
@@ -1086,7 +1108,7 @@ static void aim_turn(Cpu *c) {
         bool aw_mouse_had = mouse_pending_now();
         bool aw_rstick_only = read_rstick_raw(&aw_rx, &aw_ry) && !aw_mouse_had;
         int smode = 1;
-        float sens = select_pad_sens(p, &smode);
+        float sens = aw_rstick_only ? select_pad_sens(p, &smode) : 1.0f;
         float rx0 = (riseaim_session_enabled && image) ? RAW_X : 0.0f;
         next_hook(c, AIM_TURN);
         if (riseaim_session_enabled && image) riseaim_session_add_mouse_dx(*present, rx0 - RAW_X);
@@ -1173,10 +1195,12 @@ static void aim_turn(Cpu *c) {
     uint16_t st_y0 = 0;
     float st_p0 = 0.0f;
     if (valid_player(p) && holding_aim(p) && !is_crouch_fire(p)) {
-        st_sens = select_pad_sens(p, &st_smode);
         stat_aim_pad = read_rstick_raw(&st_rx, &st_ry) && !mouse_pending_now();
-        st_y0 = U16(p + AIM_YAW);
-        st_p0 = F32(p + 0x14b8u);
+        if (stat_aim_pad) {
+            st_sens = select_pad_sens(p, &st_smode);
+            st_y0 = U16(p + AIM_YAW);
+            st_p0 = F32(p + 0x14b8u);
+        }
     }
     uint16_t y0 = hold ? U16(p + AIM_YAW) : 0;
     float p0 = hold ? F32(p + 0x14b8u) : 0.0f, p1 = hold ? F32(p + 0x14bcu) : 0.0f;

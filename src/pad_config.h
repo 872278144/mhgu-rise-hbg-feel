@@ -140,6 +140,7 @@ void pad_config_init_path(const char *ini_path);
 int pad_config_poll_reload(void);
 int pad_config_reload_now(void);
 void pad_config_get(PadConfig *out);
+long pad_config_generation(void);
 const char *pad_config_ini_path(void);
 
 int pad_config_set_slot(PadAction act, int slot, PadButton btn,
@@ -165,6 +166,7 @@ size_t pad_config_format_full_default_ini(char *buf, size_t sz);
 int pad_gameopts_compute_dpad_is_cam(uint8_t ctrl_type, uint8_t rstick_act);
 int pad_gameopts_poll(RiseGameOpts *out);
 void pad_gameopts_get(RiseGameOpts *out);
+long pad_gameopts_generation(void);
 void pad_gameopts_set_for_test(const RiseGameOpts *opts);
 void pad_eval_ownership(const PadConfig *cfg, const RiseGameOpts *opts,
                         RiseOwnership *out, int log_overrides);

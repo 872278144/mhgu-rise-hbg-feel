@@ -55,7 +55,8 @@ static const char *const k_known_ports[] = {
     "0.20.3", "0.20.4", "0.20.5", "0.20.6", "0.20.7",
     "0.20.8", "0.20.9", "0.21.0", "0.21.1", "0.21.2",
     "0.21.3", "0.21.4", "0.21.5", "0.21.6", "0.21.7", "0.21.8",
-    "0.22.0", "0.22.1", "0.22.2"
+    "0.22.0", "0.22.1", "0.22.2", "0.22.3", "0.22.4",
+    "0.23.0", "0.23.1", "0.23.2", "0.23.3", "0.23.4"
 };
 
 bool sym_is_known_port(const char *ver) {
@@ -177,7 +178,7 @@ bool sym_init_port(const char *host_port_version, const char *ini_path, SymLogFn
     g_port_accepted = exports_ok;
     if (log_fn) {
         if (g_port_known) {
-            log_fn("[riseaim/sym] port=%s known=1 profile=0.20.3..0.22.2 exports_ok=%d\n",
+            log_fn("[riseaim/sym] port=%s known=1 profile=0.20.3..0.23.4 exports_ok=%d\n",
                    g_effective_port, exports_ok ? 1 : 0);
         } else {
             log_fn("[riseaim/sym] port=%s known=0 (unknown port, attempting signature scan) exports_ok=%d\n",
@@ -921,6 +922,7 @@ int sym_extract_cimgui_from_thunks(const unsigned char *text_base, size_t text_s
     }
 
     int resolved = 0;
+    const unsigned char *min_ig = NULL, *max_ig = NULL;
     for (int i = 0; i < count; i++) {
         const unsigned char *cand = NULL;
         int nc = 0;
@@ -939,6 +941,39 @@ int sym_extract_cimgui_from_thunks(const unsigned char *text_base, size_t text_s
         if (nc == 1 && cand) {
             out_ptrs[i] = (void *)cand;
             resolved++;
+            if (!min_ig || cand < min_ig) min_ig = cand;
+            if (!max_ig || cand > max_ig) max_ig = cand;
+        }
+    }
+
+    /* Pass 2: if a thunk calls a single-use Forge helper (e.g., ig_numfmt in 0.23.4's
+     * ig_igSliderFloat) alongside the wrapped cimgui target, pick the unique candidate
+     * residing within the contiguous cimgui code span established in Pass 1. */
+    if (resolved >= 8 && min_ig && max_ig) {
+        const size_t margin = 0x40000u;
+        const unsigned char *span_lo = (min_ig > text_base + margin) ? (min_ig - margin) : text_base;
+        const unsigned char *span_hi = (max_ig + margin < text_base + text_size) ? (max_ig + margin) : (text_base + text_size);
+        for (int i = 0; i < count; i++) {
+            if (out_ptrs[i] || per_cnt[i] <= 0) continue;
+            const unsigned char *cand = NULL;
+            int nc = 0;
+            for (int j = 0; j < per_cnt[i]; j++) {
+                const unsigned char *t = per_sym[i][j];
+                int freq = 1;
+                for (int u = 0; u < nuniq; u++) {
+                    if (uniq_targets[u] == t) { freq = uniq_freq[u]; break; }
+                }
+                if (freq >= 2) continue;
+                if (t < span_lo || t > span_hi) continue;
+                if (t != cand) {
+                    cand = t;
+                    nc++;
+                }
+            }
+            if (nc == 1 && cand) {
+                out_ptrs[i] = (void *)cand;
+                resolved++;
+            }
         }
     }
     return resolved;

@@ -134,9 +134,12 @@ static char g_lock_last_btn[32];
 static int g_pad_draw_pending;
 static uint64_t g_pad_draw_deadline;
 static char g_pad_draw_btn[24];
+static volatile LONG g_fast_work_active;
 static int g_gate_state; /* 0=init 1=field 2=chat 3=town 4=menu 5=other_ui */
 static int g_gate_taken_last = -1;
 static int g_gate_sig_last = -1;
+static long g_gate_cfg_gen = -1;
+static long g_gate_opts_gen = -1;
 static int g_prev_siege_sel_ui = -1;
 static uint32_t g_prev_obs_act_mask;
 static int g_art_synth_slot = -1;
@@ -147,12 +150,18 @@ static FuncTapState g_func_tap_state;
 static RiseGateDiag g_gate_diag;
 static RiseArtStatus g_art_status;
 
+static void sync_fast_work_locked(void) {
+    LONG active = (g_win_until || g_retry_until || g_pad_draw_pending || g_release_armed) ? 1L : 0L;
+    InterlockedExchange(&g_fast_work_active, active);
+}
+
 // Inject a clean X: while the 8 frames run, strip_mask is stripped from the
 // snapshot (act_hook.c), so a still-held fire button cannot make X+A.
 static void inject_x_mask(uint64_t frame, uint64_t strip_mask) {
     if (g_hook_ok) {
         acthook_window_ex(frame, frame + 8, strip_mask);
         g_win_until = frame + 8;
+        sync_fast_work_locked();
     }
     p_act_inject(ACTHOOK_ATTACK_X, 8, frame);
 }
@@ -204,13 +213,37 @@ static int ui_blocks_hunt_input(void) {
     return 0;
 }
 
+typedef struct FastVqSlot {
+    uintptr_t start;
+    uintptr_t end;
+    uint64_t expire_ms;
+} FastVqSlot;
+
+static _Thread_local struct {
+    FastVqSlot slots[8];
+    unsigned next;
+} g_vq_cache;
+
 static int guest_readable(uint32_t addr, size_t n) {
-    MEMORY_BASIC_INFORMATION mbi;
+    if (!n || n > UINT32_MAX - addr) return 0;
     uintptr_t p = (uintptr_t)(GUEST_BASE_U64 + (uint64_t)addr);
+    uintptr_t end = p + n;
+    uint64_t now = GetTickCount64();
+    for (unsigned i = 0; i < 8u; i++) {
+        FastVqSlot s = g_vq_cache.slots[i];
+        if (s.start <= p && end <= s.end && now < s.expire_ms) return 1;
+    }
+    MEMORY_BASIC_INFORMATION mbi;
     if (!VirtualQuery((const void *)p, &mbi, sizeof mbi)) return 0;
     if (mbi.State != MEM_COMMIT) return 0;
     if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) return 0;
-    return p + n <= (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    uintptr_t limit = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    if (end > limit) return 0;
+    FastVqSlot *slot = &g_vq_cache.slots[g_vq_cache.next++ & 7u];
+    slot->start = (uintptr_t)mbi.BaseAddress;
+    slot->end = limit;
+    slot->expire_ms = now + 500ull;
+    return 1;
 }
 
 static int sane_guest(uint32_t a) {
@@ -238,16 +271,6 @@ static int read_live_drawn(uint32_t *out_pl, int *out_drawn) {
     if (out_pl) *out_pl = pl;
     if (out_drawn) *out_drawn = (G_LD8(pl + PL_DRAWN) != 0u) ? 1 : 0;
     return 1;
-#endif
-}
-
-static uint32_t read_live_target(uint32_t pl) {
-#ifdef LEFTDRAW_TEST
-    (void)pl;
-    return 0;
-#else
-    if (!sane_guest(pl) || !guest_readable(pl + PL_TARGET, 4)) return 0;
-    return G_LD32(pl + PL_TARGET);
 #endif
 }
 
@@ -515,23 +538,29 @@ static uint64_t tier0_hunt_bits_for_btn(const ActHookHost *host, const PadConfig
     return bits;
 }
 
-static uint64_t collect_kbm_keep_mask(const ActHookHost *host, uint64_t frame) {
+static uint64_t collect_kbm_keep_mask(const ActHookHost *host, uint64_t frame, uint64_t pending) {
     uint64_t keep = p_act_injected ? p_act_injected(frame) : 0ull;
+    uint64_t need = pending & ~keep;
+    if (!need) return keep;
     int split = p_act_split ? (p_act_split() ? 1 : 0) : 1;
-    if (keymap_is_down(KM_ATTACK_X)) keep |= ACT_BIT(ACTHOOK_ATTACK_X);
-    if (keymap_is_down(KM_ATTACK_A)) keep |= ACT_BIT(ACTHOOK_ATTACK_A) | ACT_BIT(ACTHOOK_INTERACT);
-    if (keymap_is_down(KM_CHORD_XA)) keep |= ACT_BIT(ACTHOOK_CHORD_XA);
-    if (keymap_is_down(KM_WEAPON_R)) keep |= ACT_BIT(ACTHOOK_WEAPON_R) | (split ? 0ull : ACT_BIT(ACTHOOK_DASH));
-    if (keymap_is_down(KM_ITEM_USE)) keep |= ACT_BIT(ACTHOOK_ITEM_USE);
-    if (keymap_is_down(KM_INTERACT)) keep |= ACT_BIT(ACTHOOK_INTERACT) | ACT_BIT(ACTHOOK_OPEN_TALK);
-    if (keymap_is_down(KM_DASH)) keep |= ACT_BIT(ACTHOOK_DASH);
-    if (keymap_is_down(KM_DODGE)) keep |= ACT_BIT(ACTHOOK_DODGE);
-    if (keymap_is_down(KM_CROUCH)) keep |= ACT_BIT(ACTHOOK_CROUCH);
-    if (keymap_is_down(KM_FIELD_L)) keep |= ACT_BIT(ACTHOOK_FIELD_L);
-    if (keymap_is_down(KM_FIELD_ZL)) keep |= ACT_BIT(ACTHOOK_FIELD_ZL);
-    if (keymap_is_down(KM_FIELD_ZR)) keep |= ACT_BIT(ACTHOOK_FIELD_ZR);
+    uint64_t weap_bits = ACT_BIT(ACTHOOK_WEAPON_R) | (split ? 0ull : ACT_BIT(ACTHOOK_DASH));
+    if ((need & ACT_BIT(ACTHOOK_ATTACK_X)) && keymap_is_down(KM_ATTACK_X)) keep |= ACT_BIT(ACTHOOK_ATTACK_X);
+    if ((need & (ACT_BIT(ACTHOOK_ATTACK_A) | ACT_BIT(ACTHOOK_INTERACT))) && keymap_is_down(KM_ATTACK_A))
+        keep |= ACT_BIT(ACTHOOK_ATTACK_A) | ACT_BIT(ACTHOOK_INTERACT);
+    if ((need & ACT_BIT(ACTHOOK_CHORD_XA)) && keymap_is_down(KM_CHORD_XA)) keep |= ACT_BIT(ACTHOOK_CHORD_XA);
+    if ((need & weap_bits) && keymap_is_down(KM_WEAPON_R)) keep |= weap_bits;
+    if ((need & ACT_BIT(ACTHOOK_ITEM_USE)) && keymap_is_down(KM_ITEM_USE)) keep |= ACT_BIT(ACTHOOK_ITEM_USE);
+    if ((need & (ACT_BIT(ACTHOOK_INTERACT) | ACT_BIT(ACTHOOK_OPEN_TALK))) && keymap_is_down(KM_INTERACT))
+        keep |= ACT_BIT(ACTHOOK_INTERACT) | ACT_BIT(ACTHOOK_OPEN_TALK);
+    if ((need & ACT_BIT(ACTHOOK_DASH)) && keymap_is_down(KM_DASH)) keep |= ACT_BIT(ACTHOOK_DASH);
+    if ((need & ACT_BIT(ACTHOOK_DODGE)) && keymap_is_down(KM_DODGE)) keep |= ACT_BIT(ACTHOOK_DODGE);
+    if ((need & ACT_BIT(ACTHOOK_CROUCH)) && keymap_is_down(KM_CROUCH)) keep |= ACT_BIT(ACTHOOK_CROUCH);
+    if ((need & ACT_BIT(ACTHOOK_FIELD_L)) && keymap_is_down(KM_FIELD_L)) keep |= ACT_BIT(ACTHOOK_FIELD_L);
+    if ((need & ACT_BIT(ACTHOOK_FIELD_ZL)) && keymap_is_down(KM_FIELD_ZL)) keep |= ACT_BIT(ACTHOOK_FIELD_ZL);
+    if ((need & ACT_BIT(ACTHOOK_FIELD_ZR)) && keymap_is_down(KM_FIELD_ZR)) keep |= ACT_BIT(ACTHOOK_FIELD_ZR);
 
-    if (host && host->sw_sources && host->held) {
+    need = pending & ~keep;
+    if (need && host && host->sw_sources && host->held) {
         static const struct { int sw; int act; } kbm_extra[] = {
             {4, ACTHOOK_FIELD_L3},
             {5, ACTHOOK_FIELD_R3},
@@ -541,6 +570,7 @@ static uint64_t collect_kbm_keep_mask(const ActHookHost *host, uint64_t frame) {
             {15, ACTHOOK_CROSS_DOWN},
         };
         for (size_t i = 0; i < sizeof kbm_extra / sizeof kbm_extra[0]; i++) {
+            if ((need & ACT_BIT(kbm_extra[i].act)) == 0ull) continue;
             int codes[8];
             int n = host->sw_sources(host->user, kbm_extra[i].sw, 1, codes, 8);
             for (int j = 0; j < n && j < 8; j++) {
@@ -838,9 +868,15 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         return;
     }
 
-    PadConfig cfg;
-    pad_config_get(&cfg);
-    if (!cfg.enabled) {
+    static _Thread_local PadConfig s_cached_cfg;
+    static _Thread_local long s_cached_cfg_gen = -1;
+    long cfg_gen = pad_config_generation();
+    if (cfg_gen != s_cached_cfg_gen) {
+        pad_config_get(&s_cached_cfg);
+        s_cached_cfg_gen = cfg_gen;
+    }
+    const PadConfig *cfg_p = &s_cached_cfg;
+    if (!cfg_p->enabled) {
         g_prev_pad_act_mask = 0;
         g_prev_obs_act_mask = 0;
         g_chord_latched_btns = 0;
@@ -922,7 +958,6 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
 
     const char *ui_detail = "none";
     int ui_blocked = ui_blocks_pad_input_detail(in_siege_sel, &ui_detail);
-    int fg = foreground_is_this_process() ? 1 : 0;
     int typing_now = (p_textinput_active && p_textinput_active()) ? 1 : 0;
     int sup = host->suppress ? 1 : 0;
     /* In MHGURecomp host_input.c: act_update(..., overlay_menu_open() || (textinput_active() && !chat_active())).
@@ -935,6 +970,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
        Outside quests (TOWN / Hub / MENU) and during chat/text input, ZERO bits are touched. */
     if (chat_now) {
         if (g_gate_state != 2) {
+            int fg = foreground_is_this_process() ? 1 : 0;
             g_gate_state = 2;
             g_gate_taken_last = 0;
             g_gate_sig_last = -1;
@@ -973,12 +1009,13 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
             PadButton obs_btn[PAD_ACT_COUNT], obs_mod[PAD_ACT_COUNT];
             uint64_t obs_strip = 0ull;
             uint32_t obs_latch = 0u;
-            eval_pad_actions(host, &cfg, raw_btn_mask, cur_drawn, &obs_latch,
+            eval_pad_actions(host, cfg_p, raw_btn_mask, cur_drawn, &obs_latch,
                              &obs_mask, obs_btn, obs_mod, &obs_strip, NULL);
             uint32_t obs_rising = obs_mask & ~g_prev_obs_act_mask;
             g_prev_obs_act_mask = obs_mask;
             for (int a = PAD_ACT_AMMO_UP; a <= PAD_ACT_ART3; a++) {
                 if ((obs_rising >> a) & 1u) {
+                    int fg = foreground_is_this_process() ? 1 : 0;
                     char bstr[32];
                     format_pad_btn_pair(obs_btn[a], obs_mod[a], bstr, sizeof bstr);
                     riseaim_log("[riseaim/pad] obs_while_gated action=%s btn=%s suppress=%d fg=%d overlay=%d ui=%d detail=%s frame=%llu\n",
@@ -996,6 +1033,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
                   ((overlay & 1) << 10) | ((port_sup & 1) << 9) |
                   ((in_siege_sel & 1) << 8) | ((weapon + 16) & 0xFF);
         if (g_gate_state != next_gate || g_gate_sig_last != sig) {
+            int fg = foreground_is_this_process() ? 1 : 0;
             int was_sup = g_gate_diag.suppress;
             int was_ov = g_gate_diag.overlay;
             g_gate_state = next_gate;
@@ -1044,28 +1082,34 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
     }
 
     {
-        RiseOwnership own_gate;
-        RiseGameOpts opts_gate;
-        pad_gameopts_get(&opts_gate);
-        pad_eval_ownership(&cfg, &opts_gate, &own_gate, 0);
-        if (g_gate_state != 1 || g_gate_taken_last != own_gate.taken_count) {
-            g_gate_state = 1;
-            g_gate_taken_last = own_gate.taken_count;
-            g_gate_sig_last = 1;
-            riseaim_log("[riseaim/own] gated ctx=FIELD ui=0 weapon=%d suppress=0 fg=%d overlay=0 port=0 nvars=%d need>%d taken=%d\n",
-                        weapon, fg, nvars, ACTHOOK_HBG_VAR, own_gate.taken_count);
-            g_gate_diag.valid = 1;
-            snprintf(g_gate_diag.ctx, sizeof g_gate_diag.ctx, "FIELD");
-            g_gate_diag.weapon = weapon;
-            g_gate_diag.ui = 0;
-            g_gate_diag.suppress = 0;
-            g_gate_diag.fg = fg;
-            g_gate_diag.overlay = 0;
-            g_gate_diag.port = 0;
-            g_gate_diag.nvars = nvars;
-            g_gate_diag.taken = own_gate.taken_count;
-            snprintf(g_gate_diag.detail, sizeof g_gate_diag.detail, "active");
-            pad_diag_update_gate(&g_gate_diag);
+        long opts_gen = pad_gameopts_generation();
+        if (g_gate_state != 1 || cfg_gen != g_gate_cfg_gen || opts_gen != g_gate_opts_gen) {
+            RiseOwnership own_gate;
+            RiseGameOpts opts_gate;
+            pad_gameopts_get(&opts_gate);
+            pad_eval_ownership(cfg_p, &opts_gate, &own_gate, 0);
+            g_gate_cfg_gen = cfg_gen;
+            g_gate_opts_gen = opts_gen;
+            if (g_gate_state != 1 || g_gate_taken_last != own_gate.taken_count) {
+                int fg = foreground_is_this_process() ? 1 : 0;
+                g_gate_state = 1;
+                g_gate_taken_last = own_gate.taken_count;
+                g_gate_sig_last = 1;
+                riseaim_log("[riseaim/own] gated ctx=FIELD ui=0 weapon=%d suppress=0 fg=%d overlay=0 port=0 nvars=%d need>%d taken=%d\n",
+                            weapon, fg, nvars, ACTHOOK_HBG_VAR, own_gate.taken_count);
+                g_gate_diag.valid = 1;
+                snprintf(g_gate_diag.ctx, sizeof g_gate_diag.ctx, "FIELD");
+                g_gate_diag.weapon = weapon;
+                g_gate_diag.ui = 0;
+                g_gate_diag.suppress = 0;
+                g_gate_diag.fg = fg;
+                g_gate_diag.overlay = 0;
+                g_gate_diag.port = 0;
+                g_gate_diag.nvars = nvars;
+                g_gate_diag.taken = own_gate.taken_count;
+                snprintf(g_gate_diag.detail, sizeof g_gate_diag.detail, "active");
+                pad_diag_update_gate(&g_gate_diag);
+            }
         }
     }
 
@@ -1075,7 +1119,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
     uint64_t strip_t0 = 0;
     uint32_t chord_used_btns = 0;
 
-    eval_pad_actions(host, &cfg, raw_btn_mask, cur_drawn, &g_chord_latched_btns,
+    eval_pad_actions(host, cfg_p, raw_btn_mask, cur_drawn, &g_chord_latched_btns,
                      &act_mask, act_btn, act_mod, &strip_t0, &chord_used_btns);
     g_prev_obs_act_mask = act_mask;
 
@@ -1086,27 +1130,32 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
      * button (RB normally, RT when dash_zr=1), unconditionally mask off native WEAPON_R
      * (and unbound native DASH) so RB/RT never leaks HBG aim. */
     PadButton native_r_btn = (host && host->dash_zr) ? PAD_BTN_RT : PAD_BTN_RB;
-    int aim_on_native_r = is_single_btn_bound(&cfg, PAD_ACT_AIM, native_r_btn);
-    int aim_on_rb = is_single_btn_bound(&cfg, PAD_ACT_AIM, PAD_BTN_RB);
+    int aim_on_native_r = is_single_btn_bound(cfg_p, PAD_ACT_AIM, native_r_btn);
+    int aim_on_rb = is_single_btn_bound(cfg_p, PAD_ACT_AIM, PAD_BTN_RB);
     if (!aim_on_native_r) {
         strip_t0 |= ACT_BIT(ACTHOOK_WEAPON_R);
-        if (!is_single_btn_bound(&cfg, PAD_ACT_RUN, native_r_btn) &&
-            !is_single_btn_bound(&cfg, PAD_ACT_SHOOT, native_r_btn)) {
+        if (!is_single_btn_bound(cfg_p, PAD_ACT_RUN, native_r_btn) &&
+            !is_single_btn_bound(cfg_p, PAD_ACT_SHOOT, native_r_btn)) {
             strip_t0 |= ACT_BIT(ACTHOOK_DASH);
         }
     }
-    if (host && host->dash_zr && !aim_on_rb && !is_single_btn_bound(&cfg, PAD_ACT_CHAT, PAD_BTN_RB)) {
+    if (host && host->dash_zr && !aim_on_rb && !is_single_btn_bound(cfg_p, PAD_ACT_CHAT, PAD_BTN_RB)) {
         strip_t0 |= ACT_BIT(ACTHOOK_FIELD_ZR);
     }
 
     /* Strip leaked Tier-0 gamepad bits for bound buttons & native R while preserving 100% of KBM & act_inject */
     if (strip_t0) {
-        uint64_t keep = collect_kbm_keep_mask(host, frame);
-        uint64_t clr = strip_t0 & ~keep;
-        hold[ACTHOOK_HBG_VAR] &= ~clr;
-        pulse[ACTHOOK_HBG_VAR] &= ~clr;
-        hold[0] &= ~clr;
-        pulse[0] &= ~clr;
+        uint64_t pending = strip_t0 & (hold[ACTHOOK_HBG_VAR] | pulse[ACTHOOK_HBG_VAR] | hold[0] | pulse[0]);
+        if (pending) {
+            uint64_t keep = collect_kbm_keep_mask(host, frame, pending);
+            uint64_t clr = pending & ~keep;
+            if (clr) {
+                hold[ACTHOOK_HBG_VAR] &= ~clr;
+                pulse[ACTHOOK_HBG_VAR] &= ~clr;
+                hold[0] &= ~clr;
+                pulse[0] &= ~clr;
+            }
+        }
     }
 
     int split = p_act_split ? (p_act_split() ? 1 : 0) : 1;
@@ -1118,24 +1167,24 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         int prev_armed = g_func_tap_state.armed;
         int prev_btn = g_func_tap_state.btn;
         uint64_t prev_press_ms = g_func_tap_state.press_ms;
-        int tap_fired = leftdraw_func_tap_step(&g_func_tap_state, 1, cfg.func_tap_ms,
+        int tap_fired = leftdraw_func_tap_step(&g_func_tap_state, 1, cfg_p->func_tap_ms,
                                                tick, frame, raw_btn_mask, cap_edges,
-                                               chord_used_btns, &cfg);
+                                               chord_used_btns, cfg_p);
         if (tap_fired) {
             uint64_t held_ms = (tick >= prev_press_ms) ? (tick - prev_press_ms) : 0ull;
             char bstr[32];
             format_pad_btn_pair((PadButton)prev_btn, PAD_BTN_NONE, bstr, sizeof bstr);
             riseaim_log("[riseaim/pad] action=func_tap_l btn=%s held_ms=%llu thr_ms=%d bit=%s frame=%llu\n",
-                        bstr, (unsigned long long)held_ms, cfg.func_tap_ms,
+                        bstr, (unsigned long long)held_ms, cfg_p->func_tap_ms,
                         (host && host->dash_zr) ? "FIELD_ZL" : "FIELD_L",
                         (unsigned long long)frame);
         } else if (prev_armed && !g_func_tap_state.armed) {
             uint64_t held_ms = (tick >= prev_press_ms) ? (tick - prev_press_ms) : 0ull;
-            const char *why = (held_ms > (uint64_t)cfg.func_tap_ms) ? "hold_timeout" : "combo";
+            const char *why = (held_ms > (uint64_t)cfg_p->func_tap_ms) ? "hold_timeout" : "combo";
             char bstr[32];
             format_pad_btn_pair((PadButton)prev_btn, PAD_BTN_NONE, bstr, sizeof bstr);
             riseaim_log("[riseaim/pad] func_tap_cancel reason=%s btn=%s held_ms=%llu thr_ms=%d frame=%llu\n",
-                        why, bstr, (unsigned long long)held_ms, cfg.func_tap_ms,
+                        why, bstr, (unsigned long long)held_ms, cfg_p->func_tap_ms,
                         (unsigned long long)frame);
         }
         if (frame < g_func_tap_state.pulse_until_frame) {
@@ -1147,7 +1196,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
          (!aim_on_native_r && ((cap_edges >> native_r_btn) & 1u))) &&
         (!g_pad_last_nativer_log_ms || tick - g_pad_last_nativer_log_ms >= 150ull)) {
         char aim_desc[32];
-        pad_config_format_pair_ui(&cfg, cfg.keys[PAD_ACT_AIM][0], cfg.combo[PAD_ACT_AIM][0],
+        pad_config_format_pair_ui(cfg_p, cfg_p->keys[PAD_ACT_AIM][0], cfg_p->combo[PAD_ACT_AIM][0],
                                   aim_desc, sizeof aim_desc);
         g_pad_last_nativer_log_ms = tick;
         riseaim_log("[riseaim/pad] native_R=stripped (aim bound to %s) frame=%llu\n",
@@ -1290,8 +1339,8 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
             if (g_sneak_last_btn[0]) {
                 snprintf(sbtn, sizeof sbtn, "%s", g_sneak_last_btn);
             } else {
-                pad_config_format_pair_ui(&cfg, cfg.keys[PAD_ACT_SNEAK][0],
-                                          cfg.combo[PAD_ACT_SNEAK][0], sbtn, sizeof sbtn);
+                pad_config_format_pair_ui(cfg_p, cfg_p->keys[PAD_ACT_SNEAK][0],
+                                          cfg_p->combo[PAD_ACT_SNEAK][0], sbtn, sizeof sbtn);
             }
             riseaim_log("[riseaim/pad] sneak=%s engaged=%d act=%x:%02x frame=%llu\n",
                         sbtn, in_sneak, (unsigned)act_st, (unsigned)act_no,
@@ -1347,8 +1396,8 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
                 if (g_lock_last_btn[0]) {
                     snprintf(lbtn, sizeof lbtn, "%s", g_lock_last_btn);
                 } else {
-                    pad_config_format_pair_ui(&cfg, cfg.keys[PAD_ACT_LOCK][0],
-                                              cfg.combo[PAD_ACT_LOCK][0], lbtn, sizeof lbtn);
+                    pad_config_format_pair_ui(cfg_p, cfg_p->keys[PAD_ACT_LOCK][0],
+                                              cfg_p->combo[PAD_ACT_LOCK][0], lbtn, sizeof lbtn);
                 }
                 riseaim_log("[riseaim/lock] engaged=%d btn=%s slot=%u frame=%llu\n",
                             eng, lbtn, (unsigned)slot, (unsigned long long)frame);
@@ -1491,8 +1540,6 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
         char btn_name[32];
         format_pad_btn_pair(act_btn[PAD_ACT_SHOOT], act_mod[PAD_ACT_SHOOT], btn_name, sizeof btn_name);
         int shoot_rising = (act_rising >> PAD_ACT_SHOOT) & 1u;
-        uint32_t target = live_valid ? read_live_target(pl) : 0u;
-        (void)target;
 
         AcquireSRWLockExclusive(&g_draw_lock);
         int from_fallback = 0;
@@ -1520,6 +1567,7 @@ static void on_act_sample_pad(const ActHookHost *host, uint64_t *hold,
                 g_pad_draw_pending = 1;
                 g_pad_draw_deadline = tick + 1000ull;
                 snprintf(g_pad_draw_btn, sizeof g_pad_draw_btn, "%s", btn_name);
+                sync_fast_work_locked();
                 ReleaseSRWLockExclusive(&g_draw_lock);
 
                 stamp_frame0_attack_x(hold, pulse, nvars);
@@ -1576,7 +1624,10 @@ static void handle_attack_a_edge(int rising, int falling, int from_sdl) {
         live_valid, live_drawn, &g_fallback_drawn, in_field_hbg,
         0, 0, &from_fallback);
 
-    if (rising) g_retry_until = 0;  // 新点击接管；按住 A 时绝不补 X
+    if (rising) {
+        g_retry_until = 0;  // 新点击接管；按住 A 时绝不补 X
+        sync_fast_work_locked();
+    }
 
     if (falling) {
         if (!g_release_armed) {
@@ -1584,6 +1635,7 @@ static void handle_attack_a_edge(int rising, int falling, int from_sdl) {
             return;
         }
         g_release_armed = 0;
+        sync_fast_work_locked();
         if (drawn) {
             ReleaseSRWLockExclusive(&g_draw_lock);
             riseaim_log("[leftdraw-fast] skip reason=release_already_drawn");
@@ -1625,6 +1677,7 @@ static void handle_attack_a_edge(int rising, int falling, int from_sdl) {
             g_retries = 0;
             g_retry_from_sdl = from_sdl;
         }
+        sync_fast_work_locked();
         ReleaseSRWLockExclusive(&g_draw_lock);
         riseaim_log("[leftdraw-fast] inject-on-release frame=%llu source=%s",
                     (unsigned long long)f2, from_sdl ? "sdl" : "poll");
@@ -1691,12 +1744,14 @@ static void handle_attack_a_edge(int rising, int falling, int from_sdl) {
             g_retries = 0;
             g_retry_from_sdl = from_sdl;
         }
+        sync_fast_work_locked();
         ReleaseSRWLockExclusive(&g_draw_lock);
         riseaim_log("[leftdraw-fast] press-inject frame=%llu source=%s",
                     (unsigned long long)fp, from_sdl ? "sdl" : "poll");
         return;
     }
     g_release_armed = 1;
+    sync_fast_work_locked();
     ReleaseSRWLockExclusive(&g_draw_lock);
     riseaim_log("[leftdraw-fast] armed-release ctx=%s weapon=%d drawn=%d key=%s(vk=0x%X)\n",
                 context, weapon, drawn,
@@ -1712,24 +1767,28 @@ static DWORD WINAPI fast_watcher(LPVOID unused) {
     (void)unused;
     int last_atk_a_vk = keymap_vk(KM_ATTACK_A);
     int previous_left = keymap_is_down(KM_ATTACK_A);
-    int prev_atk_x = keymap_is_down(KM_ATTACK_X);
-    int prev_weap_r = keymap_is_down(KM_WEAPON_R);
-    int prev_dash = keymap_is_down(KM_DASH);
-    int prev_item = keymap_is_down(KM_ITEM_USE);
+    int prev_atk_x = 0, prev_weap_r = 0, prev_dash = 0, prev_item = 0;
+    int fallback_edges_inited = 0;
+    int prev_live_drawn = -1;
     uint64_t last_opt_poll_ms = 0;
+    uint64_t last_pad_poll_ms = 0;
 
     while (!g_fast_stop) {
         if (sym_guest_state() != 1) {
             Sleep(20);
             continue;
         }
-        Sleep(2);
+        LONG work = InterlockedCompareExchange(&g_fast_work_active, 0, 0);
+        Sleep(work ? 4 : 16);
         uint64_t tick = GetTickCount64();
 
         if (!last_opt_poll_ms || tick - last_opt_poll_ms >= 200ull) {
             last_opt_poll_ms = tick;
             pad_config_poll_reload();
             pad_gameopts_poll(NULL);
+        }
+        if (!last_pad_poll_ms || tick - last_pad_poll_ms >= 500ull) {
+            last_pad_poll_ms = tick;
             pad_layout_poll_sdl(0);
         }
 
@@ -1737,20 +1796,28 @@ static DWORD WINAPI fast_watcher(LPVOID unused) {
         int weapon = p_input_view_weapon ? p_input_view_weapon() : -99;
         int in_field_hbg = (context && strcmp(context, "FIELD") == 0 && weapon == 4);
 
-        int atk_x_down = keymap_is_down(KM_ATTACK_X);
-        int weap_r_down = keymap_is_down(KM_WEAPON_R);
-        int dash_down = keymap_is_down(KM_DASH);
-        int item_down = keymap_is_down(KM_ITEM_USE);
-        int draw_edge = (atk_x_down && !prev_atk_x) || (weap_r_down && !prev_weap_r);
-        int sheathe_edge = (dash_down && !prev_dash) || (item_down && !prev_item);
-        prev_atk_x = atk_x_down;
-        prev_weap_r = weap_r_down;
-        prev_dash = dash_down;
-        prev_item = item_down;
-
         uint32_t pl = 0;
         int live_drawn = 0;
         int live_valid = in_field_hbg ? read_live_drawn(&pl, &live_drawn) : 0;
+
+        int draw_edge = 0, sheathe_edge = 0;
+        if (!live_valid) {
+            int atk_x_down = keymap_is_down(KM_ATTACK_X);
+            int weap_r_down = keymap_is_down(KM_WEAPON_R);
+            int dash_down = keymap_is_down(KM_DASH);
+            int item_down = keymap_is_down(KM_ITEM_USE);
+            if (fallback_edges_inited) {
+                draw_edge = (atk_x_down && !prev_atk_x) || (weap_r_down && !prev_weap_r);
+                sheathe_edge = (dash_down && !prev_dash) || (item_down && !prev_item);
+            }
+            prev_atk_x = atk_x_down;
+            prev_weap_r = weap_r_down;
+            prev_dash = dash_down;
+            prev_item = item_down;
+            fallback_edges_inited = 1;
+        } else {
+            fallback_edges_inited = 0;
+        }
 
         int cur_vk = keymap_vk(KM_ATTACK_A);
         int left_down = keymap_is_down(KM_ATTACK_A);
@@ -1759,6 +1826,7 @@ static DWORD WINAPI fast_watcher(LPVOID unused) {
             previous_left = left_down;
             AcquireSRWLockExclusive(&g_draw_lock);
             g_release_armed = 0;
+            sync_fast_work_locked();
             ReleaseSRWLockExclusive(&g_draw_lock);
         }
         int rising = left_down && !previous_left;
@@ -1768,53 +1836,62 @@ static DWORD WINAPI fast_watcher(LPVOID unused) {
         char pad_done_btn[24] = "";
         uint64_t pad_done_frame = 0;
 
-        AcquireSRWLockExclusive(&g_draw_lock);
-        int from_fallback = 0;
-        int drawn = leftdraw_fast_resolve_drawn(
-            live_valid, live_drawn, &g_fallback_drawn, in_field_hbg,
-            draw_edge, sheathe_edge, &from_fallback);
+        int need_lock = (!live_valid && (draw_edge || sheathe_edge || !in_field_hbg)) ||
+                        (live_valid && live_drawn != prev_live_drawn) ||
+                        (InterlockedCompareExchange(&g_fast_work_active, 0, 0) != 0);
+        if (live_valid) prev_live_drawn = live_drawn;
+        else if (!in_field_hbg) prev_live_drawn = 0;
 
-        if (g_pad_draw_pending) {
-            if (live_valid && drawn) {
-                g_pad_draw_pending = 0;
-                snprintf(pad_done_btn, sizeof pad_done_btn, "%s", g_pad_draw_btn);
-                pad_done_frame = p_present_count ? *p_present_count : 0;
-            } else if (tick > g_pad_draw_deadline) {
-                g_pad_draw_pending = 0;
-            }
-        }
+        if (need_lock) {
+            AcquireSRWLockExclusive(&g_draw_lock);
+            int from_fallback = 0;
+            int drawn = leftdraw_fast_resolve_drawn(
+                live_valid, live_drawn, &g_fallback_drawn, in_field_hbg,
+                draw_edge, sheathe_edge, &from_fallback);
 
-        // Drawn already: stop suppressing at once, shots must reach the game.
-        if (g_hook_ok && live_valid && drawn && g_win_until) {
-            acthook_window(0, 0);
-            g_win_until = 0;
-        }
-        if (g_win_until && p_present_count && *p_present_count >= g_win_until) {
-            uint64_t n = acthook_suppressed_count();
-            if (n != g_win_logged) {
-                riseaim_log("[leftdraw-fast] suppressed AttackA variants=%llu (window closed)",
-                            (unsigned long long)(n - g_win_logged));
-                g_win_logged = n;
+            if (g_pad_draw_pending) {
+                if (live_valid && drawn) {
+                    g_pad_draw_pending = 0;
+                    snprintf(pad_done_btn, sizeof pad_done_btn, "%s", g_pad_draw_btn);
+                    pad_done_frame = p_present_count ? *p_present_count : 0;
+                } else if (tick > g_pad_draw_deadline) {
+                    g_pad_draw_pending = 0;
+                }
             }
-            g_win_until = 0;
-        }
 
-        // 重试：前一段 X 完整释放一帧后，才允许制造新的上沿（仅在 live_valid 时确认未拔刀再重试）。
-        if (g_retry_until && p_present_count && *p_present_count >= g_retry_at_frame) {
-            if (!live_valid || drawn || !in_field_hbg || ui_blocks_hunt_input() ||
-                tick > g_retry_until || g_retries >= 4 ||
-                (!g_retry_from_sdl && !foreground_is_this_process())) {
-                g_retry_until = 0;
-            } else if ((!left_down || g_hook_ok) && p_act_inject && g_retries < 4) {
-                g_retries++;
-                uint64_t fp = *p_present_count;
-                inject_x_mask(fp, g_retry_strip_mask);
-                g_retry_at_frame = leftdraw_fast_retry_frame(fp);
-                riseaim_log("[leftdraw-fast] retry %d frame=%llu", g_retries,
-                            (unsigned long long)fp);
+            // Drawn already: stop suppressing at once, shots must reach the game.
+            if (g_hook_ok && live_valid && drawn && g_win_until) {
+                acthook_window(0, 0);
+                g_win_until = 0;
             }
+            if (g_win_until && p_present_count && *p_present_count >= g_win_until) {
+                uint64_t n = acthook_suppressed_count();
+                if (n != g_win_logged) {
+                    riseaim_log("[leftdraw-fast] suppressed AttackA variants=%llu (window closed)",
+                                (unsigned long long)(n - g_win_logged));
+                    g_win_logged = n;
+                }
+                g_win_until = 0;
+            }
+
+            // 重试：前一段 X 完整释放一帧后，才允许制造新的上沿（仅在 live_valid 时确认未拔刀再重试）。
+            if (g_retry_until && p_present_count && *p_present_count >= g_retry_at_frame) {
+                if (!live_valid || drawn || !in_field_hbg || ui_blocks_hunt_input() ||
+                    tick > g_retry_until || g_retries >= 4 ||
+                    (!g_retry_from_sdl && !foreground_is_this_process())) {
+                    g_retry_until = 0;
+                } else if ((!left_down || g_hook_ok) && p_act_inject && g_retries < 4) {
+                    g_retries++;
+                    uint64_t fp = *p_present_count;
+                    inject_x_mask(fp, g_retry_strip_mask);
+                    g_retry_at_frame = leftdraw_fast_retry_frame(fp);
+                    riseaim_log("[leftdraw-fast] retry %d frame=%llu", g_retries,
+                                (unsigned long long)fp);
+                }
+            }
+            sync_fast_work_locked();
+            ReleaseSRWLockExclusive(&g_draw_lock);
         }
-        ReleaseSRWLockExclusive(&g_draw_lock);
 
         if (pad_done_btn[0]) {
             riseaim_log("[leftdraw-fast] pad_draw done btn=%s frame=%llu drawn_before=0 drawn_after=1\n",

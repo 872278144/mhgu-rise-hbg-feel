@@ -12,7 +12,7 @@ SCENARIOS = {
     "0.22.2": ["normal", "probe", "strafe-off"],
     "0.22.2-7-g123": ["missing"],
     "unknown": ["override"],
-    "0.23.0": ["future", "duplicate", "bad-slot", "reordered", "wrong-class", "overflow"],
+    "0.24.0": ["future", "duplicate", "bad-slot", "reordered", "wrong-class", "overflow"],
 }
 
 
